@@ -18,6 +18,26 @@ from tests import test_real_execution_service as cycle
 
 
 class LiveAdapterTests(TestCase):
+    def test_account_auth_rejection_has_specific_blocker_and_recovers_on_success(self):
+        from schwab_connection import SchwabError
+        self.reader.positions.side_effect=SchwabError('REAUTHORIZATION_REQUIRED')
+        self.guard.refresh()
+        self.assertEqual(self.guard.blocker,'LIVE_ACCOUNT_REAUTHORIZE')
+        self.assertEqual(self.guard.authorization_status(),'REAUTHORIZE')
+        self.assertFalse(self.guard.account_ready())
+        self.reader.positions.side_effect=None
+        self.guard.refresh()
+        self.assertEqual(self.guard.authorization_status(),'CURRENT')
+        self.assertTrue(self.guard.account_ready())
+
+    def test_unproven_funds_do_not_masquerade_as_missing_account_authorization(self):
+        self.account['currentBalances'].pop('cashAvailableForWithdrawal')
+        self.guard.refresh()
+        self.assertEqual(self.guard.blocker,'LIVE_SETTLED_CASH_UNPROVEN')
+        self.assertEqual(self.guard.authorization_status(),'CURRENT')
+        self.assertFalse(self.guard.account_ready())
+        self.now+=timedelta(seconds=31)
+        self.assertEqual(self.guard.authorization_status(),'UNKNOWN')
     def setUp(self):
         self.now=options.NOW
         self.context=SimpleNamespace(binding='a'*64,account_number='12345678',account_hash='HASH')
@@ -61,6 +81,114 @@ class LiveAdapterTests(TestCase):
         self.assertFalse(self.guard.permits(replace(self.draft,quantity=1)))
         self.now+=timedelta(seconds=10);self.assertFalse(self.guard.permits(self.draft))
 
+    def test_funding_ceiling_does_not_read_journal_or_grant_a_permit(self):
+        self.guard.refresh();self.ledger.requests.reset_mock()
+        self.assertEqual(self.guard.funding_ceiling(),Decimal('400'))
+        self.ledger.requests.assert_not_called();self.preview.preview.assert_not_called()
+        self.assertIsNone(self.guard.permit)
+        self.now+=timedelta(seconds=31)
+        with self.assertRaisesRegex(ValueError,'LIVE_ACCOUNT_NOT_CURRENT'):self.guard.funding_ceiling()
+
+    def test_slow_display_journal_read_cannot_hold_entry_capital_mutex(self):
+        from threading import Event,Thread
+        self.guard.refresh();started=Event();release=Event();finished=Event();result=[]
+        def slow(binding):started.set();release.wait(3);return []
+        def display():
+            try:result.append(self.guard.display_budget_snapshot())
+            finally:finished.set()
+        self.ledger.display_requests.side_effect=slow
+        thread=Thread(target=display);thread.start()
+        try:
+            self.assertTrue(started.wait(1))
+            # Probe acquisition, without hanging the test if a regression holds it.
+            acquired=self.guard._lock.acquire(timeout=.3)
+            self.assertTrue(acquired,'display I/O blocked entry capital checks')
+            if acquired:
+                try:self.assertEqual(self.guard.funding_ceiling(),Decimal('400'))
+                finally:self.guard._lock.release()
+            self.assertFalse(finished.is_set());self.assertIsNone(self.guard.permit)
+        finally:release.set();thread.join(2)
+        self.assertTrue(finished.is_set());self.assertEqual(result[0]['available'],'400')
+
+    def test_display_budget_stays_separate_from_authoritative_funding_and_reservations(self):
+        self.guard.refresh()
+        row=dict(instruction='BUY_TO_OPEN',state='WORKING',limit='1',quantity=2,
+            created_at=self.now.isoformat(),estimated_cost='201.30',fills={})
+        self.ledger.display_requests.return_value=[row]
+        self.assertEqual(self.guard.display_budget_snapshot()['available'],'198.70')
+        self.assertIsNone(self.guard.permit)
+        self.ledger.requests.return_value=[dict(state='UNCERTAIN')]
+        with self.assertRaisesRegex(ValueError,'REQUIRES_RECONCILIATION'):self.guard.funding_capacity()
+        self.ledger.display_requests.return_value=[dict(state='UNCERTAIN')]
+        with self.assertRaisesRegex(ValueError,'REQUIRES_RECONCILIATION'):self.guard.display_budget_snapshot()
+
+    def test_display_budget_rechecks_evidence_after_read_and_never_caches_success(self):
+        self.guard.refresh();self.ledger.display_requests.return_value=[]
+        self.assertEqual(self.guard.display_budget_snapshot()['available'],'400')
+        def expire(binding):self.now+=timedelta(seconds=31);return []
+        self.ledger.display_requests.side_effect=expire
+        with self.assertRaisesRegex(ValueError,'LIVE_ACCOUNT_NOT_CURRENT'):self.guard.display_budget_snapshot()
+        self.assertIsNone(self.guard.permit)
+
+    def test_funding_ceiling_does_not_override_account_restrictions(self):
+        self.reader.orders.return_value=[dict(orderId=9,status='WORKING')]
+        self.guard.refresh()
+        with self.assertRaisesRegex(ValueError,'LIVE_ACCOUNT_NOT_CURRENT'):self.guard.funding_ceiling()
+
+    def test_ceiling_cannot_replace_authoritative_uncertain_journal_check(self):
+        self.guard.refresh();self.ledger.requests.return_value=[dict(state='UNCERTAIN')]
+        self.assertEqual(self.guard.funding_ceiling(),Decimal('400'))
+        with self.assertRaisesRegex(ValueError,'LIVE_ORDER_REQUIRES_RECONCILIATION'):self.guard.funding_capacity()
+        self.assertIsNone(self.guard.permit)
+
+    def test_quick_precheck_removes_only_initial_full_funding_read(self):
+        provider,f,first,second,capital=self.two_choices(Decimal('100000'))
+        provider.quick_funding_precheck=True;capital.funding_ceiling.return_value=Decimal('100000')
+        self.assertIsNotNone(provider(f.rows[0]))
+        capital.funding_ceiling.assert_called_once();capital.funding_capacity.assert_called_once()
+        capital.authorize.assert_called_once()
+
+    def test_quick_impossible_minimum_rejects_before_chain_or_preview(self):
+        provider,f,first,second,capital=self.two_choices(Decimal('100000'))
+        provider.quick_funding_precheck=True;capital.funding_ceiling.return_value=Decimal('0')
+        with self.assertRaisesRegex(ValueError,'LIVE_SETTLED_CASH_INSUFFICIENT'):provider(f.rows[0])
+        provider.market.get_catalog_chain.assert_not_called();capital.authorize.assert_not_called()
+        capital.funding_capacity.assert_not_called()
+
+    def test_quick_ceiling_cannot_skip_funds_reserved_during_contract_search(self):
+        provider,f,first,second,capital=self.two_choices(Decimal('0'))
+        provider.quick_funding_precheck=True;capital.funding_ceiling.return_value=Decimal('100000')
+        with self.assertRaisesRegex(ValueError,'LIVE_SETTLED_CASH_INSUFFICIENT'):provider(f.rows[0])
+        provider.market.get_catalog_chain.assert_called_once();capital.funding_capacity.assert_called_once()
+        capital.authorize.assert_not_called()
+
+    def test_avoided_journal_read_preserves_freshness_without_extending_three_seconds(self):
+        from manual_trade_service import ManualDataError
+        for quick in (False,True):
+            with self.subTest(quick=quick):
+                provider,f,first,second,capital=self.two_choices(Decimal('100000'))
+                provider.quick_funding_precheck=quick;capital.funding_ceiling.return_value=Decimal('100000')
+                chain=provider.market.get_catalog_chain.return_value;original=f.h.f.now
+                def advance(seconds):
+                    f.h.f.now+=timedelta(seconds=seconds)
+                    # Collector stays alive while an already-observed price
+                    # ages during contract/funding work, as in the incident.
+                    f.state['runtime']['heartbeat']=f.h.f.now.isoformat()
+                def funding():
+                    advance(.8);return Decimal('100000')
+                def contracts(*args):
+                    advance(1.6);return chain
+                def preview(*args):advance(.2)
+                capital.funding_capacity.side_effect=funding
+                provider.market.get_catalog_chain.side_effect=contracts;capital.authorize.side_effect=preview
+                if quick:
+                    result=provider(f.rows[0]);self.assertIsNotNone(result)
+                    self.assertEqual(result['first_signal_at'],original)
+                    self.assertEqual((f.h.f.now-original).total_seconds(),2.6)
+                else:
+                    with self.assertRaisesRegex(ManualDataError,'TRADE_NOT_CURRENT'):provider(f.rows[0])
+                    self.assertEqual((f.h.f.now-original).total_seconds(),3.4)
+
     def test_negative_cash_external_order_wrong_account_and_unknown_positions(self):
         self.reader.orders.return_value=[dict(orderId=9,status='WORKING')]
         self.guard.refresh();self.assertFalse(self.guard.account_ready())
@@ -75,6 +203,29 @@ class LiveAdapterTests(TestCase):
         self.guard.refresh()
         self.assertFalse(self.guard.account_ready())
         self.assertEqual(self.guard.blocker,'LIVE_ORDER_REQUIRES_RECONCILIATION')
+
+    def test_refresh_during_own_dispatch_does_not_make_it_block_itself(self):
+        row=dict(id='own',state='SUBMITTING',broker_id=None)
+        self.ledger.requests.return_value=[row]
+        self.guard.owns_active_submission=lambda r:r['id']=='own' and r['state']=='SUBMITTING'
+        self.guard.refresh();self.assertTrue(self.guard.account_ready())
+        self.ledger.requests.return_value=[row,dict(id='other',state='UNCERTAIN',broker_id=None)]
+        self.guard.refresh();self.assertFalse(self.guard.account_ready())
+        self.ledger.requests.return_value=[dict(row,state='UNCERTAIN')]
+        self.guard.refresh();self.assertFalse(self.guard.account_ready())
+
+    def test_account_refresh_inside_gateway_keeps_exact_live_entry_admitted(self):
+        h=cycle.RealExecutionCycleTests();h.setUp()
+        self.guard.ledger=h.ledger;self.guard.owns_active_submission=h.service.owns_active_submission
+        self.guard.refresh();h.service.entry_ready=self.guard.account_ready
+        def dispatch(row):
+            self.guard.refresh()
+            self.assertTrue(h.service.commit_guard(row,'SUBMIT'))
+            return '102'
+        h.gateway.submit.side_effect=dispatch
+        result=h.enter()
+        self.assertEqual(result['state'],'ACKNOWLEDGED')
+        self.assertFalse(h.service._active_entry_submissions)
 
     def test_insufficient_cash_and_stale_refresh_block_authorization(self):
         self.account['currentBalances']['cashAvailableForWithdrawal']=100
@@ -201,6 +352,34 @@ class LiveAdapterTests(TestCase):
         attempt['first_failure']['code']='CHANGED'
         self.assertEqual(next(iter(provider.attempt_status().values()))['first_failure']['code'],'LIVE_PREVIEW_NOT_ACCEPTED')
 
+    def test_empty_selection_preserves_actual_price_reasons_and_first_failed_response(self):
+        provider,f,first,second,capital=self.two_choices(Decimal('100000'))
+        market=provider.market.get_catalog_chain.return_value
+        expensive=replace(first,snapshot=replace(first.snapshot,bid=99.97,ask=100.))
+        provider.market.get_catalog_chain.return_value=replace(market,chain=replace(market.chain,contracts=(expensive,)))
+        recorder=Mock();provider.evidence_recorder=recorder
+        with self.assertRaisesRegex(ValueError,'NO_ELIGIBLE_EXPIRATION_OR_RANGE'):provider(f.rows[0])
+        attempt=next(iter(provider.attempt_status().values()))
+        detail=attempt['first_failure']['contract_check']
+        self.assertEqual(detail['reason_counts']['ASK_OUTSIDE_RANGE'],1)
+        self.assertEqual(detail['contracts'][0]['ask'],'100.0')
+        self.assertEqual(detail['contracts'][0]['quote_timestamp'],expensive.snapshot.quote_timestamp.isoformat())
+        capital.authorize.assert_not_called();self.assertEqual(provider.market.get_catalog_chain.call_count,1)
+        self.assertEqual(recorder.publish.call_args.kwargs['phase'],'ENTRY_REJECTED')
+        provider.market.get_catalog_chain.return_value=market
+        self.assertIsNotNone(provider(f.rows[0]))
+        retained=next(iter(provider.attempt_status().values()))['first_failure']['contract_check']
+        self.assertEqual(retained,detail)
+
+    def test_optional_failed_selection_evidence_cannot_change_rejection_or_call_broker(self):
+        provider,f,first,second,capital=self.two_choices(Decimal('100000'))
+        from unittest.mock import patch
+        with patch('option_contract_selection.entry_candidates',return_value=[]),patch(
+                'entry_contract_diagnostics.contract_diagnostics',side_effect=RuntimeError('PRIVATE_PAYLOAD')):
+            with self.assertRaisesRegex(ValueError,'NO_ELIGIBLE_EXPIRATION_OR_RANGE'):provider(f.rows[0])
+        self.assertNotIn('PRIVATE_PAYLOAD',str(provider.attempt_status()))
+        capital.authorize.assert_not_called();self.assertEqual(provider.market.get_catalog_chain.call_count,1)
+
     def test_attempt_diagnostics_never_publish_private_error_text(self):
         provider,f,first,second,capital=self.two_choices(Decimal('100000'))
         capital.authorize.side_effect=RuntimeError('PRIVATE RESPONSE WITH CREDENTIAL')
@@ -232,6 +411,59 @@ class LiveAdapterTests(TestCase):
         result=provider(f.rows[0])
         self.assertEqual(result['draft'].contract,second.snapshot.symbol)
         self.assertEqual(result['draft'].quantity,2);capital.authorize.assert_called_once()
+
+    def mixed_money_choices(self,side='CALL'):
+        provider,f,itm,otm,capital=self.two_choices(Decimal('100000'))
+        market=provider.market.get_catalog_chain.return_value
+        spot=104. if side=='CALL' else 96.
+        strike=105. if side=='CALL' else 95.
+        def option(c,k):
+            code=c.snapshot.symbol[:-9]+('C' if side=='CALL' else 'P')+f'{int(k*1000):08d}'
+            return replace(c,snapshot=replace(c.snapshot,symbol=code,option_type=side,strike=k))
+        itm=option(itm,100.);otm=option(otm,strike)
+        if side=='PUT':
+            f.state['tick']['signal'].update(side='INFERIOR',price=spot)
+            f.state['tick']['geometry'].update(price=spot,upper=102.25,lower=96.5,mid=99.375)
+        market=replace(market,side=side,chain=replace(market.chain,underlying_price=spot,contracts=(itm,otm)),
+            strike_inventory=((itm.snapshot.expiration,itm.snapshot.strike),(otm.snapshot.expiration,otm.snapshot.strike)))
+        provider.market.get_catalog_chain.return_value=market
+        return provider,f,itm,otm,capital
+
+    def test_real_prefers_eligible_itm_over_closer_otm_for_call_and_put(self):
+        for side in ('CALL','PUT'):
+            with self.subTest(side=side):
+                provider,f,itm,otm,capital=self.mixed_money_choices(side)
+                result=provider(f.rows[0])
+                self.assertEqual(result['draft'].contract,itm.snapshot.symbol)
+                capital.authorize.assert_called_once()
+                self.assertEqual(provider.market.get_catalog_chain.call_count,1)
+
+    def test_itm_preference_uses_otm_immediately_when_itm_exceeds_available_budget(self):
+        provider,f,itm,otm,capital=self.mixed_money_choices()
+        capital.funding_capacity.return_value=Decimal(str(otm.snapshot.ask))*200+Decimal('.01')
+        result=provider(f.rows[0])
+        self.assertEqual(result['draft'].contract,otm.snapshot.symbol)
+        capital.authorize.assert_called_once()
+
+    def test_itm_preference_never_waits_for_itm_outside_range_or_absent(self):
+        for absent in (False,True):
+            provider,f,itm,otm,capital=self.mixed_money_choices()
+            market=provider.market.get_catalog_chain.return_value
+            invalid=replace(itm,snapshot=replace(itm.snapshot,bid=99.97,ask=100.))
+            provider.market.get_catalog_chain.return_value=replace(market,chain=replace(market.chain,
+                contracts=(otm,) if absent else (invalid,otm)))
+            self.assertEqual(provider(f.rows[0])['draft'].contract,otm.snapshot.symbol)
+            capital.authorize.assert_called_once();self.assertEqual(provider.market.get_catalog_chain.call_count,1)
+
+    def test_itm_funds_preview_failure_retains_immediate_cheaper_otm_fallback(self):
+        provider,f,itm,otm,capital=self.mixed_money_choices()
+        def preview(draft,symbol):
+            if draft.contract==itm.snapshot.symbol:raise ValueError('LIVE_SETTLED_CASH_INSUFFICIENT')
+        capital.authorize.side_effect=preview
+        result=provider(f.rows[0])
+        self.assertEqual(result['draft'].contract,otm.snapshot.symbol)
+        self.assertEqual(capital.authorize.call_count,2)
+        self.assertEqual(result['first_signal_at'],f.h.f.now)
 
     def test_funding_rejection_can_try_next_contract_without_restarting_signal_clock(self):
         provider,f,first,second,capital=self.two_choices(Decimal('100000'))

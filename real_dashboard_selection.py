@@ -4,9 +4,11 @@ import hashlib,re
 
 def saved_selection(*,store_factory=None):
     try:
-        from real_live_control import RealControlStore,control_document
+        from real_live_control import RealControlStore
+        from real_live_storage import load_display_document
         store=(store_factory or RealControlStore)()
-        with store.locked():value=control_document(store)
+        value=load_display_document(store)
+        if value.get('purpose')!='REAL_CONTROL_V1':return None
         account=value.get('account') or {}
         identity=account.get('account_number');key=account.get('account_hash')
         if not isinstance(identity,str) or re.fullmatch(r'[0-9]{1,32}',identity) is None:return None

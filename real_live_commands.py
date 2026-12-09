@@ -34,8 +34,9 @@ def request_close(binding,buy_id,*,store_factory=RealCommandStore,ledger=None):
 
 class CommandExecution:
     """Manual close latches the journal plan; it is not a blind order retry."""
-    def __init__(self,execution,*,store_factory=RealCommandStore):
+    def __init__(self,execution,*,store_factory=RealCommandStore,independent_commands=False):
         self.execution=execution;self.binding=execution.binding;self.store_factory=store_factory
+        self.independent_commands=independent_commands
 
     def __getattr__(self,name):return getattr(self.execution,name)
 
@@ -57,9 +58,13 @@ class CommandExecution:
                 next(c for c in value['commands'] if c['id']==command['id'])['state']=state
                 store.save(value)
     def poll(self):
-        self._commands()
+        if not self.independent_commands:self._commands()
         return self.execution.poll()
 
     def monitor_positions(self):
-        self._commands()
+        if not self.independent_commands:self._commands()
         return self.execution.monitor_positions()
+
+    def process_commands(self):
+        """Dedicated worker role; command-vault I/O never precedes exit checks."""
+        self._commands()

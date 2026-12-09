@@ -8,9 +8,40 @@ import tempfile
 from unittest import TestCase
 from unittest.mock import patch
 from real_entry_signal_hints import entry_signal_symbols
+from real_entry_signal_hints import BoundedSignalHints
+from threading import Event
+from unittest.mock import Mock
 
 
 class EntrySignalHintsTests(TestCase):
+    def test_slow_read_falls_back_without_duplicating_jobs_or_reusing_late_negative(self):
+        started=Event();release=Event()
+        def slow(database,symbols):
+            started.set();release.wait(2);return frozenset()
+        reader=Mock(side_effect=slow)
+        hints=BoundedSignalHints('unused',reader=reader)
+        try:
+            self.assertIsNone(hints(['SLV']))
+            self.assertTrue(started.wait(.5))
+            self.assertIsNone(hints(['IWM']))
+            reader.assert_called_once()
+        finally:release.set()
+        self.assertTrue(hints._pending['done'].wait(.5))
+        reader.side_effect=lambda database,symbols:frozenset(symbols)
+        self.assertEqual(hints(['IWM']),{'IWM'})
+        self.assertEqual(reader.call_count,2)
+
+    def test_reader_failure_uses_authoritative_fallback(self):
+        hints=BoundedSignalHints('unused',reader=Mock(side_effect=OSError()))
+        self.assertIsNone(hints(['IWM']))
+
+    def test_every_completed_call_reads_again_instead_of_caching_empty_hint(self):
+        reader=Mock(side_effect=[frozenset(),frozenset({'SLV'})])
+        hints=BoundedSignalHints('unused',reader=reader)
+        self.assertEqual(hints(['SLV']),frozenset())
+        self.assertEqual(hints(['SLV']),{'SLV'})
+        self.assertEqual(reader.call_count,2)
+
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.path=Path(self.temp.name)/'isolated.db'

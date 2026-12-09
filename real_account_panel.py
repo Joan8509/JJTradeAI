@@ -24,12 +24,12 @@ def _stamp(value):
     except (ValueError,TypeError):return 'sin comprobar'
 
 
-def _read_selected_account(reader,reference):
-    """One user action verifies and shares the same account with the REAL host."""
+def _register_account_read(reader,reference):
+    """Accept a completed verified read on the UI thread, without another GET."""
     st.session_state.pop('real_account_connection_error',None)
     if reference is None:return
     try:
-        result=reader.load_snapshot(reference)
+        result=reader.snapshot
         if not result or result.get('state')!='ACCOUNT_READABLE' or result.get('reference')!=reference:
             return
         from real_live_control import register_selected_account,RealRuntimeProxy
@@ -45,6 +45,30 @@ def _read_selected_account(reader,reference):
         st.session_state['real_account_connection_error']=code if code in safe else 'ACCOUNT_SELECTION_NOT_REGISTERED'
 
 
+def _account_task():
+    if 'real_account_read_task' not in st.session_state:
+        from real_account_tasks import AccountReadTask
+        st.session_state['real_account_read_task']=AccountReadTask()
+    return st.session_state['real_account_read_task']
+
+
+def _read_selected_account(reader,reference):
+    if reference is not None:
+        _account_task().start(reader,'snapshot',reference)
+
+
+def _finish_account_read():
+    completion=_account_task().take_result()
+    if not completion:return
+    reference=completion['reference']
+    if reference is None or reference!=st.session_state.get('real_selected_account_ref'):
+        return
+    if completion['error']:
+        st.session_state['real_account_connection_error']='ACCOUNT_SELECTION_NOT_REGISTERED'
+        return
+    _register_account_read(st.session_state['real_account_reader'],reference)
+
+
 def _select_account():
     reference=st.session_state.get('real_account_choice')
     st.session_state['real_account_selection_cleared']=reference is None
@@ -56,18 +80,21 @@ def _select_account():
     _read_selected_account(st.session_state['real_account_reader'],reference)
 
 
+@st.fragment(run_every=1)
 def render_real_account_panel():
+    selected=st.session_state.get('real_workspace_view')
+    if selected is not None and selected!='Cuenta':return
     st.info('Selecciona tu cuenta una sola vez. Se usará al preparar compañías y en la cola real.')
     st.caption('Consultar o seleccionar una cuenta no activa compras. Las compañías se activan desde «Preparar compañías».')
     if 'real_account_reader' not in st.session_state:st.session_state['real_account_reader']=AccountReadOnlySession()
     reader=st.session_state['real_account_reader']
-    if st.button('Consultar conexión y cuentas',key='real_accounts_connect',width='stretch'):
-        with st.spinner('Consultando cuentas en Schwab…'):
-            reader.load_accounts()
-            reference=st.session_state.get('real_selected_account_ref')
-            if reader.inventory and reader.inventory.get('state')=='ACCOUNTS_READABLE' and reference in {
-                    row['ref'] for row in reader.inventory['choices']}:
-                _read_selected_account(reader,reference)
+    _finish_account_read()
+    task=_account_task()
+    if st.button('Consultar conexión y cuentas',key='real_accounts_connect',disabled=task.busy,width='stretch'):
+        task.start(reader,'inventory',st.session_state.get('real_selected_account_ref'))
+    _finish_account_read()
+    busy=task.busy
+    if busy:st.info('Consultando tu cuenta en Schwab. Puedes seguir navegando; la selección se confirmará al terminar.')
     inventory=reader.inventory
     if inventory is None:
         from real_dashboard_selection import saved_selection
@@ -85,12 +112,13 @@ def render_real_account_panel():
     choices={row['ref']:row['label'] for row in inventory['choices']}
     if not choices:
         st.warning('Schwab no devolvió cuentas vinculadas.');return
-    if st.session_state.get('real_account_choice') not in choices:
-        saved=st.session_state.get('real_selected_account_ref')
-        st.session_state['real_account_choice']=saved if saved in choices else None
+    saved=st.session_state.get('real_selected_account_ref')
+    if saved in choices:
+        st.session_state['real_account_choice']=saved
+    elif st.session_state.get('real_account_choice') not in choices:
+        st.session_state['real_account_choice']=None
     reference=st.selectbox('Cuenta que quieres consultar',[None,*choices],key='real_account_choice',
-        format_func=lambda ref:'Selecciona tu cuenta' if ref is None else choices[ref],on_change=_select_account)
-    st.session_state['real_selected_account_ref']=reference
+        format_func=lambda ref:'Selecciona tu cuenta' if ref is None else choices[ref],on_change=_select_account,disabled=busy)
     error=st.session_state.get('real_account_connection_error')
     if error:
         blocked={'LIVE_ACCOUNT_HAS_PENDING_ORDERS','LIVE_ACCOUNT_HAS_POSITIONS','LIVE_ACCOUNT_HAS_ACTIVE_QUEUE'}

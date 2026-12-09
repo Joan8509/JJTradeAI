@@ -42,6 +42,23 @@ def select_entry_expiration(listed_expirations, as_of):
     return selected
 
 
+def entry_expiration_choices(listed_expirations, as_of, *, allow_next=False):
+    """At most two explicitly listed dates; preserve the existing cutoff rule."""
+    try:dates=None if listed_expirations is None else tuple(listed_expirations)
+    except TypeError:raise ValueError('EXPIRATION_CALENDAR_INVALID') from None
+    first=select_entry_expiration(dates,as_of)
+    following=sorted({day for day in dates if day>first})
+    return (first,following[0]) if allow_next is True and following else (first,)
+
+
+def resolve_entry_expiration(listed_expirations, as_of, *, expiration=None, allow_next=False):
+    choices=entry_expiration_choices(listed_expirations,as_of,allow_next=allow_next)
+    if expiration is None:return choices[0]
+    if type(expiration) is not date or expiration not in choices:
+        raise ValueError('EXPIRATION_NOT_ALLOWED')
+    return expiration
+
+
 def require_entry_premium(bid, ask, optimal_range, *, entry_limit=None):
     """Entry-only gate: exact eight-cent spread, optimal ask and rounded buy limit.
 
@@ -66,13 +83,14 @@ def require_entry_premium(bid, ask, optimal_range, *, entry_limit=None):
 
 
 def entry_candidates(chain, *, symbol, underlying_price, underlying_stamp, side, as_of,
-                     listed_expirations=None, strike_inventory=()):
+                     listed_expirations=None, strike_inventory=(), expiration=None, allow_next_expiration=False):
     """Preliminary candidates shared by future manual/automatic proposal views.
 
     A missing range raises a blocking reason. Final tick, limits, signal and risk
     must still be verified by the execution engine immediately before a claim.
     """
-    selected_expiration = select_entry_expiration(listed_expirations, as_of)
+    selected_expiration = resolve_entry_expiration(listed_expirations, as_of,
+        expiration=expiration,allow_next=allow_next_expiration)
     optimal_range = optimal_option_premium(symbol)
     result = []
     selected_chain=[q for q in chain if q.underlying_symbol==symbol and q.expiration==selected_expiration]

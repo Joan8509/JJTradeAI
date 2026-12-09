@@ -7,6 +7,7 @@ from real_live_storage import RealEncryptedStore
 
 
 class ReceiptStore(RealEncryptedStore):
+    reuse_identical_publication=True
     def __init__(self):
         self.path=Path(__file__).resolve().parent/'exports/private_runtime/real_submission_receipts.dpapi'
 

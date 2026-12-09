@@ -10,6 +10,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 from pathlib import Path
 import re
 import secrets
@@ -60,7 +61,7 @@ class SchwabTransport:
             opener = build_opener(_NoRedirect(), HTTPSHandler(context=context))
         self.opener = opener
 
-    def request(self, method, path, *, headers=None, params=None, form=None,background=False):
+    def request(self, method, path, *, headers=None, params=None, form=None,background=False,request_timeout=None):
         if not isinstance(path, str) or any(c in path for c in ('?', '#', '\\', '..', '\r', '\n')):
             raise SchwabError('RESOURCE_NOT_ALLOWED')
         allowed = (method == 'POST' and path == '/v1/oauth/token') or (
@@ -69,6 +70,13 @@ class SchwabTransport:
                 r'/trader/v1/accounts/[A-Za-z0-9_-]+(?:/orders(?:/[0-9]+)?)?', path)))
         if not allowed or (method == 'GET' and form is not None):
             raise SchwabError('RESOURCE_NOT_ALLOWED')
+        timeout=15
+        if request_timeout is not None:
+            if ((method,path)!=('GET','/marketdata/v1/quotes') or isinstance(request_timeout,bool)
+                    or not isinstance(request_timeout,(int,float)) or not math.isfinite(request_timeout)
+                    or not 1<=request_timeout<=15):
+                raise SchwabError('RESOURCE_NOT_ALLOWED')
+            timeout=request_timeout
         if background and (method,path)!=('GET','/marketdata/v1/chains'):
             raise SchwabError('RESOURCE_NOT_ALLOWED')
         # Metadata preparation never joins the live price request queue or
@@ -90,7 +98,7 @@ class SchwabTransport:
             headers=headers or {}, method=method)
         failure = None
         try:
-            with self.opener.open(request, timeout=15) as response:
+            with self.opener.open(request, timeout=timeout) as response:
                 return json.load(response)
         except HTTPError as error:
             delay = None
@@ -279,10 +287,11 @@ class SchwabReadOnlyClient:
         self.oauth = oauth
         self.transport = transport or oauth.transport
 
-    def _get(self, path, now, *, background=False,**params):
+    def _get(self, path, now, *, background=False,request_timeout=None,**params):
         return self.transport.request('GET', path, headers={
             'Authorization': 'Bearer '+self.oauth.access(now), 'Accept': 'application/json'}, params=params,
-            **({'background':True} if background else {}))
+            **({'background':True} if background else {}),
+            **({'request_timeout':request_timeout} if request_timeout is not None else {}))
 
     def accounts(self, now):
         return self._get('/trader/v1/accounts/accountNumbers', now)
@@ -316,10 +325,10 @@ class SchwabReadOnlyClient:
             strategy='SINGLE', range='ALL', includeUnderlyingQuote='true',
             fromDate=expiration_from.isoformat(), toDate=expiration_to.isoformat())
 
-    def quotes(self, symbols, now):
+    def quotes(self, symbols, now,*,request_timeout=None):
         if not symbols or len(symbols) > 50 or any(not isinstance(s, str) or not s or '\n' in s for s in symbols):
             raise ValueError('Invalid quote request')
-        return self._get('/marketdata/v1/quotes', now, symbols=','.join(symbols))
+        return self._get('/marketdata/v1/quotes', now,request_timeout=request_timeout, symbols=','.join(symbols))
 
     def full_chain(self, symbol, side, now,*,background=False):
         """Unbounded listed expirations for selection; never infer from a short window."""

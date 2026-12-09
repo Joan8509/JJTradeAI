@@ -2,7 +2,7 @@
 from dataclasses import replace
 from datetime import timedelta
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock,patch
 
 from real_execution_service import RealExecutionService
 from real_order_ledger import RealOrderLedger, RealOrderCoordinator, RealOrderBlocked
@@ -54,6 +54,18 @@ class RealExecutionCycleTests(TestCase):
         self.gateway.submit.assert_called_once()
         self.assertEqual(self.service.draft_for(dict(row)).limit,1)
 
+    def test_only_exact_live_dispatch_can_be_its_own_reservation(self):
+        def submit(row):
+            self.assertTrue(self.service.owns_active_submission(row))
+            self.assertFalse(self.service.owns_active_submission(dict(row,state='UNCERTAIN')))
+            self.assertFalse(self.service.owns_active_submission(dict(row,id='f'*32)))
+            self.assertFalse(self.service.owns_active_submission(dict(row,account='b'*64)))
+            return '101'
+        self.gateway.submit.side_effect=submit
+        row=self.enter()
+        self.assertFalse(self.service.owns_active_submission(dict(row,state='SUBMITTING')))
+        self.assertFalse(self.service._active_entry_submissions)
+
     def test_stale_signal_readiness_and_expired_window_never_dispatch(self):
         for change in [dict(first_signal_at=self.now-timedelta(seconds=30)),
                        dict(source_at=self.now-timedelta(seconds=4),first_signal_at=self.now-timedelta(seconds=5)),
@@ -72,6 +84,15 @@ class RealExecutionCycleTests(TestCase):
         self.broker(close,2,'FILLED','1.21');self.service.poll()
         self.assertEqual(self.ledger.available_to_close(journal.BINDING,buy['contract']),0)
         self.assertEqual(self.gateway.submit.call_count,2)
+
+    def test_closed_history_needs_one_snapshot_and_no_exit_rechecks(self):
+        buy=self.own();self.bid='1.21';self.ask='1.22';close=self.service.poll()[-1]
+        self.broker(close,2,'FILLED','1.21');self.service.observe_orders()
+        self.service.exit_observations[buy['contract']]=dict(parent_id=buy['id'])
+        with patch.object(self.ledger,'requests',wraps=self.ledger.requests) as reads,patch.object(self.service,'_exit') as exit:
+            self.assertEqual(self.service.monitor_positions(),[])
+        reads.assert_called_once();exit.assert_not_called()
+        self.assertNotIn(buy['contract'],self.service.exit_observations)
 
     def test_stop_uses_current_bid_and_is_latched_across_restart(self):
         buy=self.own();self.bid='.75';self.ask='.77'

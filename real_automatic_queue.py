@@ -14,8 +14,10 @@ from real_order_ledger import RealOrderBlocked, TERMINAL, UNCERTAIN
 from real_trade_preparation import normalize_rows, _binding
 from schwab_connection import aware
 from real_live_storage import RealEncryptedStore as EncryptedSchwabStore
+from real_entry_latency import phase
 
 PURPOSE='REAL_AUTOMATIC_QUEUE_V1'
+CURRENT_PLAN_READ_REVISION=1
 
 
 class RealAutomationStore(EncryptedSchwabStore):
@@ -37,6 +39,17 @@ class RealAutomaticQueue:
     def read(self,binding):
         _binding(binding);store=self.store_factory()
         with store.locked():return deepcopy(self._document(store)['profiles'].get(binding))
+
+    def read_current(self,binding):
+        """Fresh locked plan for scheduling, without copying archival history.
+
+        History stays intact in the encrypted document and the full read/UI.
+        This is not a cache and cannot authorize a claim from an old plan.
+        """
+        _binding(binding);store=self.store_factory()
+        with store.locked():
+            plan=self._document(store)['profiles'].get(binding)
+            return deepcopy({k:v for k,v in plan.items() if k!='history'}) if plan else None
 
     def arm(self,binding,rows,*,session_open,session_close,execution_ready,repeat_new_signals=True,first_entry_only=False):
         """Only an explicit UI action may arm a verified, connected executor."""
@@ -139,6 +152,69 @@ class RealAutomaticQueue:
             return plan
         return self._change(binding,plan_id,row_id,withdraw)
 
+    def _requote_zero_fill(self,binding,plan,row,buy,execution,prepare_entry,events):
+        """Retain this company's reservation while trying one confirmed no-fill."""
+        from real_entry_requote import eligible,intent_for
+        if (getattr(execution,'entry_requote_enabled',False) is not True or not plan.get('first_entry_only')
+                or plan['paused'] or plan.get('entry_consumed') or not eligible(buy,self.clock())
+                or buy.get('entry_requote_request')):return False
+        key=buy['entry_signal']['key']
+        if key!=row.get('claim') or key in row.get('requotes_used',()):return False
+        def claim(current,item):
+            if (current['paused'] or current.get('entry_consumed') or current.get('entry_owner')!=item['id']
+                    or item['state']!='ORDER_SENT' or item.get('request_id')!=buy['id']
+                    or item.get('claim')!=key or key in item.get('requotes_used',())):
+                raise RealOrderBlocked('LIVE_FIRST_ENTRY_RESERVED')
+            item.setdefault('requotes_used',[]).append(key)
+            item.update(state='REQUIRES_REVIEW',pending_retry_of=buy['id'])
+        try:self._change(binding,plan['id'],row['id'],claim)
+        except RealOrderBlocked:return False
+        candidate=deepcopy(row)
+        candidate.update(_signal_after=row['completed_at'] or plan['armed_at'],
+            _entry_retry_contract=buy['contract'],_entry_retry_signal=key,
+            used_signals=[s for s in row['used_signals'] if s!=key])
+        entering=False;request=None
+        try:
+            proposal=prepare_entry(candidate)
+            if proposal is None:raise RealOrderBlocked('ENTRY_REQUOTE_NOT_CURRENT')
+            if (proposal['signal_key']!=key or proposal['draft'].contract!=buy['contract']
+                    or proposal['draft'].quantity!=buy['quantity'] or proposal['target']!=row['target']
+                    or aware(proposal['first_signal_at'])!=aware(datetime.fromisoformat(buy['entry_signal']['first_at']))
+                    or aware(proposal['session_close'])!=aware(datetime.fromisoformat(plan['session_close']))):
+                raise RealOrderBlocked('LIVE_QUEUE_SELECTION_CHANGED')
+            def admit(current,item):
+                if (current['paused'] or current.get('entry_consumed') or current.get('entry_owner')!=item['id']
+                        or item.get('pending_retry_of')!=buy['id'] or item['state']!='REQUIRES_REVIEW'
+                        or not eligible(buy,self.clock())
+                        or aware(self.clock())>=aware(datetime.fromisoformat(current['session_close']))):
+                    raise RealOrderBlocked('LIVE_QUEUE_PAUSED')
+                item['state']='SUBMITTING'
+            self._change(binding,plan['id'],row['id'],admit)
+            entering=True
+            order=execution.enter(**proposal,entry_retry_of=buy['id'])
+        except Exception as error:
+            safe=not entering
+            if entering:
+                try:
+                    request=next((r for r in execution.ledger.requests(binding)
+                        if r.get('intent')==intent_for(key,buy['id'])),None)
+                    from real_execution_service import RealEntryNotDispatched
+                    if request is None and isinstance(error,RealEntryNotDispatched):safe=True
+                    elif request is not None and request['state']=='PREPARED' and not request.get('broker_id'):
+                        execution.ledger.abandon_prepared(binding,request['id']);safe=True
+                except Exception:pass
+            def failed(current,item):
+                item['state']='ORDER_SENT' if safe else 'REQUIRES_REVIEW'
+                if safe:item['pending_retry_of']=None;item['request_id']=buy['id']
+                elif request is not None:item['request_id']=request['id']
+            self._change(binding,plan['id'],row['id'],failed)
+            events.append(dict(id=row['id'],state='LIVE_REQUOTE_NOT_DISPATCHED' if safe else 'LIVE_QUEUE_REQUIRES_REVIEW'))
+            return True
+        self._change(binding,plan['id'],row['id'],lambda p,r:r.update(
+            state='ORDER_SENT' if order.get('broker_id') or order.get('state') in TERMINAL else 'REQUIRES_REVIEW',
+            request_id=order['id']))
+        events.append(order);return True
+
     def step(self,binding,execution,prepare_entry,*,monitor=True,signal_symbols=None):
         """One bounded scheduler turn. Exits run even if queue is paused/empty.
 
@@ -150,17 +226,19 @@ class RealAutomaticQueue:
         if execution.binding!=binding:raise RealOrderBlocked('LIVE_QUEUE_ACCOUNT_MISMATCH')
         with self._lock:
             events=execution.poll() if monitor else []
-            plan=self.read(binding)
+            plan=self.read_current(binding)
             if not plan:return events
             now=aware(self.clock())
             hints=None;hints_read=False
             for row in plan['rows']:
-                if row['state']=='REQUIRES_REVIEW' and row.get('request_id'):
+                if (row['state']=='REQUIRES_REVIEW' or (row['state']=='SUBMITTING' and row.get('pending_retry_of'))) and row.get('request_id'):
+                    from real_entry_requote import intent_for
+                    expected=intent_for(row.get('claim'),row.get('pending_retry_of'))
                     recovered=next((r for r in execution.ledger.requests(binding)
-                        if r['id']==row['request_id'] and r.get('intent')==row.get('claim')),None)
+                        if r.get('intent')==expected and (row.get('pending_retry_of') or r['id']==row['request_id'])),None)
                     if recovered and recovered.get('broker_id') and recovered['state'] not in UNCERTAIN:
-                        self._change(binding,plan['id'],row['id'],lambda p,r:r.update(state='ORDER_SENT'))
-                        row['state']='ORDER_SENT'
+                        self._change(binding,plan['id'],row['id'],lambda p,r:r.update(state='ORDER_SENT',request_id=recovered['id']))
+                        row.update(state='ORDER_SENT',request_id=recovered['id'])
                 if row['state']=='ORDER_SENT':
                     orders=execution.ledger.requests(binding)
                     buy=next((r for r in orders if r['id']==row['request_id']),None)
@@ -178,8 +256,9 @@ class RealAutomaticQueue:
                     closes=[r for r in orders if r.get('parent_id')==buy['id']]
                     sold=sum(f['quantity'] for r in closes for f in r['fills'].values())
                     if bought!=sold or any(r['state'] not in TERMINAL for r in closes):continue
+                    if bought==0 and self._requote_zero_fill(binding,plan,row,buy,execution,prepare_entry,events):continue
                     def complete(current,item):
-                        item['completed_at']=now.isoformat();item['request_id']=None;item['claim']=None
+                        item['completed_at']=now.isoformat();item['request_id']=None;item['claim']=None;item['pending_retry_of']=None
                         item['state']='ARMED' if item['repeat_new_signals'] and not current['paused'] else 'COMPLETED'
                         if current.get('first_entry_only') and not current.get('entry_consumed'):
                             # Terminal zero-fill evidence releases the reservation.
@@ -231,8 +310,10 @@ class RealAutomaticQueue:
                     if aware(self.clock())>=aware(datetime.fromisoformat(current['session_close'])):
                         raise RealOrderBlocked('LIVE_QUEUE_SESSION_INVALID')
                     if key in item['used_signals']:raise RealOrderBlocked('LIVE_SIGNAL_ALREADY_USED')
-                    item['state']='SUBMITTING';item['claim']=key;item['used_signals'].append(key)
-                try:self._change(binding,plan['id'],row['id'],claim)
+                    item['state']='SUBMITTING';item['claim']=key;item['used_signals'].append(key);item['pending_retry_of']=None
+                try:
+                    with phase(getattr(execution,'entry_metrics',None),key,'queue_claim'):
+                        self._change(binding,plan['id'],row['id'],claim)
                 except RealOrderBlocked as error:
                     if str(error)=='LIVE_FIRST_ENTRY_RESERVED':return events
                     raise
@@ -240,7 +321,7 @@ class RealAutomaticQueue:
                 except Exception as error:
                     # Includes a crash/failed journal save/ambiguous broker send.
                     # Never renew this signal or clear its durable claim.
-                    safe=False;retry_same=False
+                    safe=False;retry_same=False;recover_unsent=False
                     request=None
                     try:
                         journal=execution.ledger.requests(binding)
@@ -249,9 +330,17 @@ class RealAutomaticQueue:
                             from real_execution_service import RealEntryNotDispatched
                             if request is None and isinstance(error,RealEntryNotDispatched):safe=True;retry_same=True
                             elif request is not None and request['state']=='PREPARED' and not request.get('broker_id'):
-                                execution.ledger.abandon_prepared(binding,request['id']);safe=True
+                                request=execution.ledger.abandon_prepared(binding,request['id']);safe=True
+                                from real_entry_requote import eligible
+                                recover_unsent=(getattr(execution,'entry_requote_enabled',False) is True
+                                    and plan.get('first_entry_only') and eligible(request,self.clock()))
                     except Exception:pass
                     def failed(current,item):
+                        if recover_unsent:
+                            # Only abandon_prepared's durable no-HTTP proof can
+                            # keep this exact event for its one recovery attempt.
+                            item.update(state='ORDER_SENT',request_id=request['id'])
+                            return
                         item['state']='ARMED' if safe and not current['paused'] else 'REQUIRES_REVIEW'
                         if request is not None and not safe:item['request_id']=request['id']
                         if safe:item['claim']=None

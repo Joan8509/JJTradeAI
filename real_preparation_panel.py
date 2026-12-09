@@ -7,7 +7,7 @@ from price_ranges import optimal_option_premium
 VIEWS=('Cuenta','Con mi saldo','Preparar compañías','Cola real','Operaciones y resultados','Estado de la estrategia')
 
 
-def _target(value):return 'Manual' if value=='MANUAL' else value+'%' if value else 'Elegir objetivo'
+def _target(value):return 'Ganancia escalonada' if value=='STEP10' else 'Manual' if value=='MANUAL' else value+'%' if value else 'Elegir objetivo'
 
 
 def _last_entry_blockers(status):
@@ -100,10 +100,18 @@ def _queue_controls(runtime,plan,ready,visible,removable):
     st.caption('Pausar o quitar compañías solo detiene nuevas entradas. Las salidas de operaciones abiertas siguen activas.')
 
 
-@st.fragment
 def render_real_workspace():
+    from real_schwab_connection_panel import render_schwab_connection_status
+    render_schwab_connection_status()
     from real_activation_panel import render_real_activation_status
     render_real_activation_status()
+    _render_real_tabs()
+
+
+def _render_real_tabs():
+    # Navigation must request a full UI run. A parent-fragment tab event can
+    # be overtaken by an account/status timer, selecting an empty client tab.
+    # Only status/account/queue content uses periodic fragments.
     next_view=st.session_state.pop('real_workspace_next_view',None)
     if next_view in VIEWS:st.session_state['real_workspace_view']=next_view
     if st.session_state.get('real_workspace_view')=='Propuestas':
@@ -177,11 +185,13 @@ def _queue(service,reader,reference,binding):
                 'LIVE_EXPLICIT_ACCOUNT_SELECTION_REQUIRED':'Selecciona y consulta tu cuenta en «Cuenta»',
                 'LIVE_PREVIEW_PROTOCOL_NOT_VERIFIED':'Previsualización de Schwab pendiente de validar',
                 'LIVE_ACCOUNT_NOT_CURRENT':'Esperando lectura actual de cuenta',
+                'LIVE_ACCOUNT_REAUTHORIZE':'Renueva JJTradeAI-Cuenta desde «Reconectar con Schwab»',
                 'LIVE_OPTION_DATA_REAUTHORIZE':'Schwab pide reconectar JJTradeAI-Datos para consultar opciones',
                 'LIVE_OPTION_DATA_AUTH_NOT_CURRENT':'Esperando verificación de la autorización de datos de opciones',
                 'LIVE_SETTLED_CASH_UNPROVEN':'No se pudo comprobar el efectivo liquidado',
                 'LIVE_ACCOUNT_REFRESH_UNAVAILABLE':'No se pudo actualizar la cuenta',
                 'LIVE_EXIT_MONITOR_NOT_CURRENT':'Esperando al monitor de salidas',
+                'LIVE_ENTRY_MONITOR_NOT_CURRENT':'El monitor de entradas se está actualizando; no es una falta de autorización',
                 'LIVE_ORDER_MONITOR_NOT_CURRENT':'Esperando confirmaciones de órdenes de Schwab',
                 'LIVE_ORDER_REQUIRES_RECONCILIATION':'Hay una solicitud que requiere conciliación con Schwab',
                 'LIVE_EXTERNAL_CLOSE_REQUIRES_RECONCILIATION':'Schwab informa una venta externa: requiere conciliar el cierre manual',
@@ -212,6 +222,8 @@ def _queue(service,reader,reference,binding):
                     st.info('Venta manual detectada: '+contract+'. Conciliando cantidades y retirando la salida pendiente de la app. Compras pausadas.')
         if isinstance(followup,dict) and followup:
             messages={'NO_CURRENT_SIGNAL':'Esperando estrategia válida','WAITING_FOR_VALID_SIGNAL':'Esperando estrategia válida',
+                'ENTRY_BREAKOUT_TOO_SMALL':'Precio aún muy cerca de la banda: esperando separación mínima; 9:30 y 9:45 están exentas',
+                'ENTRY_QUALITY_GEOMETRY_INVALID':'No se pudo verificar la separación del precio respecto a la banda',
                 'SIGNAL_ENTRY_WINDOW_EXPIRED':'Señal vencida; esperando una nueva',
                 'LIVE_SETTLED_CASH_INSUFFICIENT':'Efectivo liquidado insuficiente',
                 'LIVE_PREVIEW_NOT_ACCEPTED':'Schwab requiere revisar la propuesta',
@@ -225,7 +237,7 @@ def _queue(service,reader,reference,binding):
     notice=st.session_state.pop('real_queue_notice',None)
     if notice:st.success(notice)
     if runtime is not None and runtime.binding==binding:
-        try:plan=runtime.queue.read(binding)
+        try:plan=runtime.display_plan() if callable(getattr(type(runtime),'display_plan',None)) else runtime.queue.read(binding)
         except Exception:plan=None
         if plan:
             st.caption('Sesión: '+plan['session_open']+' → '+plan['session_close'])
@@ -279,6 +291,11 @@ def _queue(service,reader,reference,binding):
             st.subheader('Mis posiciones reales de la app')
             for position in positions:
                 st.write(position['contract']+' · '+str(position['quantity'])+' contratos · Objetivo '+_target(position['target']))
+                if position['target']=='STEP10':
+                    step=position.get('step_profit') or {}
+                    st.caption('Salida escalonada en trámite.' if step.get('triggered') else
+                        'Nivel de salida activo: '+str(step['floor_pct'])+'% · Vigilado por la VPS.' if step.get('floor_pct') else
+                        'Esperando superar el +5% con margen para activar la protección · Vigilado por la VPS.')
                 if st.button('Cerrar esta posición en REAL',key='real_close_'+position['id'],
                         disabled=position.get('external_close_pending',False),width='stretch'):
                     try:
@@ -336,23 +353,40 @@ def _editor(service,binding):
         row=model['rows'][symbol]
         try:price_range=optimal_option_premium(symbol)
         except ValueError:price_range=None
-        rows.append({'Compañía':symbol,'Contratos':row['quantity'],'Objetivo':row['target'] or 'ELEGIR',
+        rows.append({'Compañía':symbol,'Contratos':row['quantity'],'Objetivo':'Ganancia escalonada' if row['target']=='STEP10' else row['target'] or 'ELEGIR',
             'Rango Ask':f'{price_range[0]}–{price_range[1]}' if price_range else 'Sin rango definido'})
     edited=st.data_editor(rows,hide_index=True,width='stretch',num_rows='fixed',
         key='real_prep_editor_'+scope[:12]+'_'+str(model['generation']),disabled=['Compañía','Rango Ask'],
         column_config={'Contratos':st.column_config.NumberColumn(min_value=1,step=1,required=True),
-            'Objetivo':st.column_config.SelectboxColumn(options=['ELEGIR',*TARGETS],required=True)})
-    payload=[dict(symbol=r['Compañía'],quantity=r['Contratos'],target=r['Objetivo'] if r['Objetivo']!='ELEGIR' else None) for r in edited]
+            'Objetivo':st.column_config.SelectboxColumn(options=['ELEGIR',*['Ganancia escalonada' if t=='STEP10' else t for t in TARGETS]],required=True)})
+    payload=[dict(symbol=r['Compañía'],quantity=r['Contratos'],target='STEP10' if r['Objetivo']=='Ganancia escalonada' else r['Objetivo'] if r['Objetivo']!='ELEGIR' else None) for r in edited]
     for row in payload:model['rows'][row['symbol']]=dict(row)
     st.caption('Stop del 20% y cierre manual. La primera compra confirmada deja a las demás compañías fuera de la entrada automática.')
     runtime=_runtime(binding)
-    try:ready=runtime is not None and runtime.can_arm()
-    except Exception:ready=False
+    try:
+        display_status=callable(getattr(type(runtime),'display_status',None))
+        status=(runtime.display_status() if display_status else runtime.status()) if runtime is not None else {}
+        ready=runtime is not None and (status.get('ready_to_arm') is True if display_status else runtime.can_arm())
+    except Exception:status={};ready=False
+    account_reauthorize=(status.get('account_authorization_state')=='REAUTHORIZE'
+        or 'LIVE_ACCOUNT_REAUTHORIZE' in status.get('blockers',[]))
+    if account_reauthorize:ready=False
+    if any(r['target']=='STEP10' for r in payload):
+        st.info('Ganancia escalonada: al superar el +5% con margen, activa un primer piso del +5%. '
+            'Si retrocede a ese piso, solicita vender; si continúa, conserva los niveles 10% → 20% → 30%… '
+            'El cierre al 10% sin continuación se mantiene. La VPS vigila y envía la venta al retroceso, '
+            'sin una venta fija esperando en Schwab. Stop del 20%. El precio ejecutado puede variar respecto al nivel.')
+        step_ready=(status.get('worker') or {}).get('step_profit_revision')==2
+        if not step_ready:
+            ready=False
+            st.warning('Ganancia escalonada: esperando que el ejecutor confirme esta modalidad antes de activarla.')
     if not ready:
-        try:codes=runtime.status().get('blockers',[]) if runtime is not None else []
-        except Exception:codes=[]
+        codes=status.get('blockers',[])
         if binding is None:
             st.warning('Para activar, selecciona tu cuenta en «Cuenta».')
+        elif account_reauthorize:
+            st.warning('Tu cuenta ya está seleccionada. Falta renovar la autorización de JJTradeAI-Cuenta en Schwab. '
+                'Abre «Reconectar con Schwab» arriba y autoriza JJTradeAI-Cuenta; no hace falta volver a seleccionar la cuenta.')
         elif 'LIVE_OPTION_DATA_REAUTHORIZE' in codes:
             st.warning('Tu cuenta ya está seleccionada. Falta renovar la autorización de JJTradeAI-Datos en Schwab para consultar opciones. No hace falta volver a seleccionar la cuenta.')
         elif 'LIVE_OPTION_DATA_AUTH_NOT_CURRENT' in codes:

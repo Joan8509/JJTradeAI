@@ -11,3 +11,5 @@ textColor = "#e8eef7"
 [server]
 headless = true
 enableStaticServing = true
+# Production deployments reload explicitly; source scanning blocks Windows UI.
+fileWatcherType = "none"

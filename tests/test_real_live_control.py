@@ -15,6 +15,18 @@ from tests import test_schwab_option_order_request as options
 
 
 class RealControlTests(TestCase):
+    def test_queue_display_reads_current_publication_without_waiting_for_writer_or_history_copy(self):
+        store=Mock();store.path.exists.return_value=True
+        plan=dict(id='PLAN',rows=[dict(symbol='AAPL',state='ARMED')],history=['private archive'])
+        queue=Mock();queue.store_factory.return_value=store
+        store.load.side_effect=[dict(purpose='REAL_AUTOMATIC_QUEUE_V1',profiles={'a'*64:plan}),
+            dict(purpose='REAL_AUTOMATIC_QUEUE_V1',profiles={'a'*64:dict(plan,paused=True)})]
+        proxy=RealRuntimeProxy('a'*64,queue=queue)
+        self.assertNotIn('history',proxy.display_plan())
+        self.assertTrue(proxy.display_plan()['paused'])
+        store.locked.assert_not_called();store.save.assert_not_called()
+        queue.arm.assert_not_called();queue.resume.assert_not_called()
+
     def test_display_uses_one_consistent_journal_read_and_refreshes_next_render(self):
         from copy import deepcopy
         buy=dict(id='BUY',instruction='BUY_TO_OPEN',contract=journal.CONTRACT,state='FILLED',

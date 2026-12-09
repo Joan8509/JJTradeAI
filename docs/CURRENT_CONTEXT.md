@@ -1,56 +1,89 @@
 # Continuidad actual de JJTrade AI
 
-Actualizado 2026-11-18T19:01:07.706977-05:00. Guardado en GitHub completado: codigo 058d5cc39364e08b0ab544d66db7560cb7a1281f
-publicado en main y SHA remoto verificado 2026-11-18T19:06:32.427023-05:00. Ver GITHUB_CHECKPOINT_2026-11-18.md.
-El contexto operativo extenso anterior y los diarios siguen conservados localmente,
-con respaldo privado exports/trade_review/2026-11-18_github_checkpoint/.
-No publicar credenciales, cuentas, operaciones, estados cifrados o bases de la VPS.
+Actualizado 2026-12-08T20:30:19-05:00. Usuario solicita guardar las ultimas mejoras en GitHub.
+Codigo, pruebas y documentacion revisados; 793 pruebas de 60 modulos aprobadas en 138.14 segundos.
+Publicacion PENDIENTE hasta comprobar SHA remoto. Detalle en
+[GITHUB_CHECKPOINT_2026-12-08.md](GITHUB_CHECKPOINT_2026-12-08.md).
+Contexto operativo completo previo y diarios conservados localmente en
+exports/trade_review/2026-12-08_github_checkpoint/CURRENT_CONTEXT.before.md y
+docs/SESSION_STATE_2026-12-08.md. No inferir datos privados desde este resumen.
 
-## Contrato vigente
+## Contrato vigente y prioridades
 
-Leer docs/STRATEGY_OPERATING_CONTRACT.md. V9 autorizada y cargada17Nov20:07ET:
-plazo30s desde PRIMERA estrategia COMPLETA, intento inmediato sin esperar30s,
-Telegram ni cierre de vela. Primer cruce permanece como evidencia, no vencimiento.
-Apertura dentro de bandas previas, iniciales y actuales;3% por cada banda;
-precio fuera, direccion/media y frescura3s. No renovar relojes o colas consumidas.
-Contratos ITM/primeras5OTM, sinATM, spread<=0.08, rangos y vencimiento vigentes.
-Preview exacto, fondos/cargos, reserva durable; nunca repetir POST inciertos.
-SEV25 permanece bloqueado por decision del usuario.
-Primera compra confirmada consume/excluye las demas companias. Objetivo elegido
-sobre fill real con LIMIT DAY en Schwab. Stop20% LOCAL al Bid: cancelar objetivo,
-confirmar estado terminal y cantidad libre antes de vender remanente al Bid valido.
-No STOP/OCO nativo. Conciliar cierres manuales externos, sin rearmar otras compras.
+Leer [STRATEGY_OPERATING_CONTRACT.md](STRATEGY_OPERATING_CONTRACT.md).
+Detectar BBV15min y entrar inmediatamente cuando la senal sea valida y operable,
+sin esperar Telegram, cierre de vela o agotar la ventana. V9:30s desde primera
+estrategia COMPLETA, sin renovar reloj por relecturas. Apertura dentro de bandas
+previas, iniciales y actuales; expansion minima3% por cada banda, precio fuera,
+direccion/media y frescura conservadas. REAL exige exposicion0.75%del ancho
+actual desde10:00; exentas solo las velas oficiales09:30/09:45. Avisos base y
+SIM conservan sus reglas. No convertir estudios en filtros de entrada.
 
-## Cambios preservados en este checkpoint
+Contratos ITM preferidos y primeros cinco OTM, sin ampliar a strikes mas lejanos;
+rangos, spread, fondos/cargos y preview exacto vigentes. Si la fecha primaria
+no tiene contrato valido/asequible, probar solo el siguiente vencimiento listado.
+No eludir SEV25 ni otros rechazos del broker. Una recuperacion acotada requiere
+cancelacion confirmada sin fills o prueba durable exacta de que no hubo envio;
+nunca repetir un POST incierto ni extender los30s. Primera compra consume la
+cola y excluye otras companias; un cierre manual no rearma entradas.
 
-Apertura previa V8 y reloj completo V9; revisiones compartidas SIM/REAL.
-Normalizacion estricta de actividad terminal CANCELED sin inventar fills;
-recuperacion de reservas PREPARED vencidas y prioridad de STOP persistido.
-Conciliacion sin recifrar estados identicos; despertar de salidas al confirmar
-fills/terminales; calendario acotado y diagnostico de turnos lentos.
-Preparacion/cola con confirmacion de activacion y seleccion consistente.
-Navegacion REAL: detalles lazy, guardas de pestana y lecturas frescas de pantalla
-sin mutex del ejecutor; controles operativos conservan bloqueos y validaciones.
-Usuario confirma18Nov que ya navega rapido.82pruebas de ese bloque aprobadas;
-perfilado AppTest documentado en REAL_UI_NAVIGATION_PERFORMANCE.md.
-CALL+PUT retirado por instruccion expresa: soloSIM yREAL disponibles. Ruta vieja
-vuelve al inicio; datos y fuentes retirados preservados privadamente.
+Objetivos fijos mantienen LIMIT en broker sobre fill real. STEP10 vigila Bid
+desde la VPS y conserva revision2: piso temprano5% tras margen valido de un
+tick sobre umbral redondeado; sin metadata, superar umbral exacto. FALLBACK10
+actual vende al primer toque10 sin extension; superados los hitos protege
+10/20/30, nunca reduce pisos. STOP20 local tiene prioridad. No STOP/OCO nativo;
+cotizacion reciente, cantidad libre, cancelacion/confirmacion y guardas frescas
+siguen obligatorias. Referencia [REAL_STEP_PROFIT.md](REAL_STEP_PROFIT.md).
 
-## Evidencia y limites
+## Propuesta aclarada, aun SIN aplicar
 
-Registros de carga17Nov y pruebas de cada bloque en diario local y revisiones
-privadas. No representan salud actual. Antes de afirmar disponibilidad comprobar
-procesos, heartbeat y conexion. Guardar en GitHub no requiere reiniciar servicios.
-La revision18Nov de avisos omitidos17Nov reconstruye extremos historicos1m y
-relojes persistidos; no dispone de ticks originales ni demuestra fills hipoteticos.
-Separar V7 historica de V8/V9 cargadas despues; no aplicar reglas retrospectivas.
-Datos TC2000 Nasdaq Basic con pre/post e IEX REGULAR son referencias distintas.
-Diarios docs/SESSION_STATE_*.md ignorados; conservan continuidad operativa privada.
-79documentos historicos locales siguen fuera de esta seleccion, sin borrar.
+08Dic19:26ET: usuario define tocar20sin superar ->proteger15; superar20(p.ej23)
+->proteger20; tocar30->25, superar30->30, sucesivamente. Conservar piso5 y
+stopinicial20, sin bajar pisos ya protegidos. No es trailing continuo de5.
+Usuario estaba aclarando y habia pedido mantener comportamiento actual; no
+implementar por una confirmacion conceptual o por guardar en GitHub. Futuro
+cambio expreso debe conciliar FALLBACK10 y rejilla real. Ningun codigo de
+estos escalones intermedios se ha implementado ni cargado.
 
-## Siguiente paso
+## Mejoras incluidas y evidencia
 
-Validacion del checkpoint completada:172pruebas dirigidas OK49.838s,
-17modulos. Revision por patrones sin hallazgos y diffcheck limpio.
-Codigo publicado y SHA remoto comprobado; conservar este recibo documental. No activar radar, enviar ordenes,
-probar Telegram ni reiniciar servicios como parte del guardado.
+[REAL_MONITOR_CONFIRMATION_FAST.md](REAL_MONITOR_CONFIRMATION_FAST.md):
+fill durable despierta salidas/avisos antes del siguienteGET; historial de avisos
+sin relectura por cada evento entregado; decoder opt-in SOLOtras bytes actuales
+ySIDiguales; OAuth excluido. Mutexlocal+byte-lock comparte2s de adquisicion;
+claims, escrituras y dos guardas nuevas preservados. Marcas confirmacion2,
+publication1,mutex1. No confundir presupuesto de lock con plazo total de orden.
+[REAL_EXIT_DISPATCH_RECOVERY.md](REAL_EXIT_DISPATCH_RECOVERY.md): preflight
+activo y recuperacion unica solo con prueba durable de noHTTP/quote nueva.
+[REAL_ENTRY_ACTIVE_PREFLIGHT.md](REAL_ENTRY_ACTIVE_PREFLIGHT.md),
+[REAL_ENTRY_CATALOG_RECOVERY.md](REAL_ENTRY_CATALOG_RECOVERY.md) y
+[REAL_ENTRY_DEFERRED_DIAGNOSTICS.md](REAL_ENTRY_DEFERRED_DIAGNOSTICS.md)
+detallan menos I/O repetido, fechas permitidas y diagnosticos fuera de compra.
+[REAL_ENTRY_TIMING_ARCHIVE.md](REAL_ENTRY_TIMING_ARCHIVE.md) archiva fases
+asincronamente. delivery_finished_at separa retornodelsender de at(claim);
+ninguno demuestra lectura en telefono. No atribuir huecos historicos sin prueba.
+Navegacion REAL, reconexion/preavisos y estado operativo simplificados; no
+cambiar autorizaciones, seleccionar cuenta o rearmar por actualizar pantalla.
+
+## Estado comprobado con fecha y limites
+
+Ultima auditoria operativa08Dic20:00ET, HISTORICA: procesos identificados,
+Cuenta/DatosCURRENT, receptorIEXconectado, siete monitores actuales sin errores,
+blockers[],readytrue y marcas de mejoras cargadas. Cola de08Dic consumida;
+NO habia nueva preparacion activada para09Dic. Usuario informado de activar
+la preparacion para la proxima sesion. No rearmar automaticamente descartadas.
+Primera lectura SQL auxiliar excedio50ms; segundo pase completo correcto.
+Sin cambios de presupuesto de trading. No promete salud futura ni tiempo de
+ejecucion de broker. Medir siguiente trade autorizado por deteccion/POST/fill/
+salida/aviso; no equiparar heartbeat a latencia de entrada.
+
+## Continuidad y siguiente paso
+
+Estudio ORB/estrategias adicionales EN PAUSA por usuario; ninguna nueva
+estrategia activada. Radar nocturno distinto de opciones regulares; no se
+contrato suscripcion de pago. Datos TC2000NasdaqBasic/prepost eIEX no son identicos.
+Credenciales, cuentas, trades, bases/DPAPI, configuracion privada y diarios
+fuera deGit.79documentos historicos locales fuera de la seleccion, preservados.
+Guardado NO reinicia servicios, arma colas, envia ordenes o prueba Telegram.
+Siguiente: completar push y cotejar HEAD con refs/heads/main remoto. Antes de
+afirmar funcionamiento actual volver a comprobar proceso/heartbeat/conexion.

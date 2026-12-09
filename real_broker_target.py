@@ -20,7 +20,7 @@ class BrokerProfitTargets:
         for buy in rows:
             plan=buy.get('exit_plan') or {}
             if (buy['instruction']!='BUY_TO_OPEN' or buy['state'] not in TERMINAL or not buy['fills']
-                    or plan.get('target') in (None,'MANUAL')):continue
+                    or plan.get('target') in (None,'MANUAL','STEP10')):continue
             children=[r for r in rows if r.get('parent_id')==buy['id']]
             bought=sum(f['quantity'] for f in buy['fills'].values())
             sold=sum(f['quantity'] for r in children for f in r['fills'].values())

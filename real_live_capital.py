@@ -55,6 +55,8 @@ class RealCapitalGuard:
         self.balance_observed_at=None
         self._broker_orders=[]
         self.exit_refresh_requested=False
+        self._authorization_state='UNKNOWN';self._authorization_checked=None
+        self.owns_active_submission=lambda row:False
 
     def external_close_conflicts(self):
         """Unknown external sells freeze only the affected app-owned contract.
@@ -122,6 +124,8 @@ class RealCapitalGuard:
             now=aware(self.clock());raw=self.reader.positions(self.context.account_hash,now)
             account=raw['securitiesAccount']
             if str(account['accountNumber'])!=self.context.account_number:raise ValueError('LIVE_ACCOUNT_MISMATCH')
+            with self._lock:
+                self._authorization_state='CURRENT';self._authorization_checked=aware(self.clock())
             if account.get('isClosingOnlyRestricted') is True:raise ValueError('LIVE_ACCOUNT_CLOSING_ONLY')
             capacity=settled_capacity(account)
             orders=self.reader.orders(self.context.account_hash,now-timedelta(days=1),now,aware(self.clock()))
@@ -130,21 +134,37 @@ class RealCapitalGuard:
             local=self.ledger.requests(self.context.binding)
             known={r['broker_id'] for r in local if r.get('broker_id')}
             external=any(str(o.get('orderId')) not in known and o.get('status') not in TERMINAL|{'REPLACED'} for o in orders)
-            uncertain=any(r['state'] in UNCERTAIN for r in local)
+            # A background refresh can land between begin_submit and POST.
+            # Do not make that exact live dispatch block itself. Any other
+            # uncertain row (including one left by a prior process) still blocks.
+            uncertain=any(r['state'] in UNCERTAIN and not self.owns_active_submission(r) for r in local)
             manual=bool(self.external_close_conflicts())
             with self._lock:
                 self.account=account;self.capacity=capacity;self.checked=aware(self.clock())
+                self._authorization_state='CURRENT';self._authorization_checked=self.checked
                 self.balance_observed_at=now
                 self.external_working=external
                 self.blocker=('LIVE_ORDER_REQUIRES_RECONCILIATION' if uncertain else
                     'LIVE_EXTERNAL_CLOSE_REQUIRES_RECONCILIATION' if manual else 'LIVE_EXTERNAL_WORKING_ORDER' if external else None)
         except Exception as error:
-            code=str(error)
+            code=getattr(error,'code',None) or str(error)
             allowed={'LIVE_ACCOUNT_MISMATCH','LIVE_CASH_ACCOUNT_REQUIRED','LIVE_CASH_UNAVAILABLE',
                 'LIVE_SETTLED_CASH_UNPROVEN','LIVE_ACCOUNT_CLOSING_ONLY','LIVE_ORDERS_UNAVAILABLE'}
             with self._lock:
                 self.checked=None;self.capacity=None;self.permit=None
-                self.blocker=code if code in allowed else 'LIVE_ACCOUNT_REFRESH_UNAVAILABLE'
+                if code in ('AUTHORIZATION_REQUIRED','REAUTHORIZATION_REQUIRED'):
+                    self._authorization_state='REAUTHORIZE';self._authorization_checked=aware(self.clock())
+                    self.blocker='LIVE_ACCOUNT_REAUTHORIZE'
+                else:
+                    self.blocker=code if code in allowed else 'LIVE_ACCOUNT_REFRESH_UNAVAILABLE'
+
+    def authorization_status(self):
+        """Authorization evidence is distinct from funds or an order restriction."""
+        with self._lock:
+            if self._authorization_state=='REAUTHORIZE':return 'REAUTHORIZE'
+            if self._authorization_checked is not None and timedelta(0)<=aware(self.clock())-self._authorization_checked<timedelta(seconds=30):
+                return self._authorization_state
+            return 'UNKNOWN'
 
     def account_ready(self):
         with self._lock:
@@ -202,6 +222,19 @@ class RealCapitalGuard:
         if not self.permits(draft):raise ValueError('LIVE_ENTRY_COST_NOT_CURRENT')
         return self.permit['trade_cost']
 
+    def funding_ceiling(self):
+        """Cheap necessary condition only; never spending permission.
+
+        Reservations/uncertainties are still read by funding_capacity after
+        contract search and by the exact preview/admission before submission.
+        Avoid decrypting the full journal just to reject an impossible minimum.
+        """
+        with self._lock:
+            if (not self.account_ready() or self.balance_observed_at is None
+                or not timedelta(0)<=aware(self.clock())-self.balance_observed_at<timedelta(seconds=30)):
+                raise ValueError('LIVE_ACCOUNT_NOT_CURRENT')
+            return self.capacity
+
     def funding_capacity(self):
         """Spendable settled cash after reservations; exact preview includes fees."""
         return decimal(self.budget_snapshot()['available'])
@@ -209,25 +242,46 @@ class RealCapitalGuard:
     def budget_snapshot(self):
         """Read-only, account-bound spending evidence; never creates a permit."""
         with self._lock:
-            if not self.account_ready():raise ValueError('LIVE_ACCOUNT_NOT_CURRENT')
-            if not timedelta(0)<=aware(self.clock())-self.balance_observed_at<timedelta(seconds=30):
-                raise ValueError('LIVE_ACCOUNT_NOT_CURRENT')
-            rows=self.ledger.requests(self.context.binding)
-            if any(row['state'] in UNCERTAIN for row in rows):
-                raise ValueError('LIVE_ORDER_REQUIRES_RECONCILIATION')
-            reserved=decimal(0)
-            for row in rows:
-                if row['instruction']!='BUY_TO_OPEN':continue
-                fills=row['fills'];amount=sum(f['quantity'] for f in fills.values())
-                if row['state'] not in TERMINAL:
-                    reserved+=decimal(row['limit'])*100*(row['quantity']-amount)
-                for fill in fills.values():
-                    if aware(datetime.fromisoformat(fill['time']))>=self.balance_observed_at:
-                        reserved+=decimal(fill['price'])*100*fill['quantity']
-                if (row.get('estimated_cost') is not None and
-                    aware(datetime.fromisoformat(row['created_at']))>=self.balance_observed_at and
-                    (fills or row['state'] not in TERMINAL)):
-                    reserved+=max(decimal(0),decimal(row['estimated_cost'])-decimal(row['limit'])*100*row['quantity'])
-            return dict(binding=self.context.binding,checked_at=self.balance_observed_at.isoformat(),
-                capacity=str(self.capacity),reserved=str(reserved),
-                available=str(max(decimal(0),self.capacity-reserved)))
+            self._require_budget_account()
+        # Keep the authoritative journal lock, but do not hold admission's
+        # mutex while waiting for disk/DPAPI. Revalidate the account afterwards.
+        rows=self.ledger.requests(self.context.binding)
+        with self._lock:return self._budget_from_rows(rows)
+
+    def display_budget_snapshot(self):
+        """Fresh information only, outside the account/admission mutex.
+
+        The journal is atomically replaced. A display read need not serialize
+        with its writers and must not hold the capital lock during DPAPI/I/O.
+        Execution continues to use budget_snapshot and its locked journal read.
+        No result is cached or used as a spending permit.
+        """
+        rows=self.ledger.display_requests(self.context.binding)
+        with self._lock:return self._budget_from_rows(rows)
+
+    def _budget_from_rows(self,rows):
+        # Caller owns _lock. Recheck account freshness after any journal I/O.
+        self._require_budget_account()
+        if any(row['state'] in UNCERTAIN for row in rows):
+            raise ValueError('LIVE_ORDER_REQUIRES_RECONCILIATION')
+        reserved=decimal(0)
+        for row in rows:
+            if row['instruction']!='BUY_TO_OPEN':continue
+            fills=row['fills'];amount=sum(f['quantity'] for f in fills.values())
+            if row['state'] not in TERMINAL:
+                reserved+=decimal(row['limit'])*100*(row['quantity']-amount)
+            for fill in fills.values():
+                if aware(datetime.fromisoformat(fill['time']))>=self.balance_observed_at:
+                    reserved+=decimal(fill['price'])*100*fill['quantity']
+            if (row.get('estimated_cost') is not None and
+                aware(datetime.fromisoformat(row['created_at']))>=self.balance_observed_at and
+                (fills or row['state'] not in TERMINAL)):
+                reserved+=max(decimal(0),decimal(row['estimated_cost'])-decimal(row['limit'])*100*row['quantity'])
+        return dict(binding=self.context.binding,checked_at=self.balance_observed_at.isoformat(),
+            capacity=str(self.capacity),reserved=str(reserved),
+            available=str(max(decimal(0),self.capacity-reserved)))
+
+    def _require_budget_account(self):
+        if (not self.account_ready() or self.balance_observed_at is None or
+                not timedelta(0)<=aware(self.clock())-self.balance_observed_at<timedelta(seconds=30)):
+            raise ValueError('LIVE_ACCOUNT_NOT_CURRENT')

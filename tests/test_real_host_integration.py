@@ -21,6 +21,21 @@ from tests import test_schwab_execution_snapshot as evidence
 
 class HostIntegrationTests(TestCase):
     def test_complete_selected_company_cycle_through_real_serializers_and_broker_adapters(self):
+        self.complete_cycle()
+
+    def test_next_expiry_survives_preview_final_admission_and_exit(self):
+        self.complete_cycle(next_expiry=True)
+
+    def test_paired_response_survives_selected_admission_buy_and_exit_without_second_get(self):
+        self.complete_cycle(next_expiry=True,reuse_quotes=True)
+
+    def test_quality_policy_preserves_complete_entry_and_exit_cycle(self):
+        self.complete_cycle(quality=True)
+
+    def test_quality_retraction_after_oauth_blocks_http_without_changing_signal(self):
+        self.complete_cycle(quality=True,retract_during_oauth=True)
+
+    def complete_cycle(self,*,next_expiry=False,reuse_quotes=False,quality=False,retract_during_oauth=False):
         fixture=preparation.RealPreparationTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
         now=fixture.h.f.now;context=fixture.reader.preview_context(fixture.reference)
         context.oauth.access.return_value='SYNTHETIC_ONLY'
@@ -44,7 +59,28 @@ class HostIntegrationTests(TestCase):
         preview_http.open.side_effect=preview_response
         preview=SchwabPreviewClient(context,opener=preview_http,utcnow=lambda:now,wire_format='ORDER_REQUEST_V1',sleeper=lambda delay:None)
         guard=RealCapitalGuard(context,reader,preview,ledger,clock=lambda:now);guard.refresh()
-        provider=RealOpportunities(fixture.h.f.market,guard,clock=lambda:now,signal_reader=fixture.service)
+        market=fixture.h.f.market
+        if next_expiry:
+            original=market.get_catalog_chain('AMZN','CALL',now)
+            expiry=original.expirations[0]+timedelta(days=3)
+            contracts=tuple(replace(c,snapshot=replace(c.snapshot,expiration=expiry,
+                symbol='AMZN  '+expiry.strftime('%y%m%d')+'C'+c.snapshot.symbol[-8:]))
+                for c in original.chain.contracts)
+            market=Mock()
+            market.get_catalog_chain.return_value=replace(original,expirations=original.expirations+(expiry,),
+                chain=replace(original.chain,contracts=contracts),
+                strike_inventory=tuple((expiry,c.snapshot.strike) for c in contracts),
+                quoted_expirations=original.expirations+(expiry,))
+        provider=RealOpportunities(market,guard,clock=lambda:now,signal_reader=fixture.service,
+            allow_next_expiration=next_expiry,reuse_expiration_response=reuse_quotes,
+            post_opening_min_exposure_pct='.75' if quality else None)
+        if retract_during_oauth:
+            def token(*args):
+                if any(r['state']=='SUBMITTING' for r in ledger.requests(context.binding)):
+                    fixture.state['tick']['geometry']['price']=102.501
+                    fixture.state['tick']['signal']['price']=102.501
+                return 'SYNTHETIC_ONLY'
+            context.oauth.access.side_effect=token
         order_http=Mock();sent=[]
         def order_response(request,**kwargs):
             self.assertEqual(request.method,'POST');self.assertTrue(request.full_url.endswith('/orders'))
@@ -63,7 +99,14 @@ class HostIntegrationTests(TestCase):
         queue.clock=lambda:now
         queue.step(context.binding,execution,provider)
         buy=ledger.requests(context.binding)[0]
+        if retract_during_oauth:
+            self.assertEqual(buy['state'],'EXPIRED');self.assertIn('ORDER_HTTP_NOT_ATTEMPTED',buy['issues'])
+            self.assertEqual(len(sent),0);self.assertEqual(preview_http.open.call_count,1)
+            return
         self.assertEqual(buy['state'],'ACKNOWLEDGED');self.assertEqual(buy['quantity'],2)
+        if next_expiry:
+            self.assertEqual(buy['contract'][6:12],expiry.strftime('%y%m%d'))
+            self.assertEqual(market.get_catalog_chain.call_count,1 if reuse_quotes else 2)
         self.assertEqual(ledger.available_to_close(context.binding,buy['contract']),0)
         self.assertEqual(preview_http.open.call_count,1);self.assertEqual(len(sent),1)
         self.assertIn('estimated_cost',buy)

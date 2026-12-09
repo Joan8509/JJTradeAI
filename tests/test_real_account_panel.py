@@ -3,6 +3,7 @@ from tests.test_real_preparation_panel import select_real_tab
 from datetime import timedelta
 from unittest import TestCase
 from unittest.mock import Mock,patch
+from time import monotonic,sleep
 from streamlit.testing.v1 import AppTest
 
 
@@ -26,6 +27,22 @@ def page():
 
 
 class RealAccountPanelTests(TestCase):
+    def test_old_account_timer_cannot_render_or_finish_a_read_in_another_tab(self):
+        def hidden_account_tick():
+            import streamlit as st
+            from real_account_panel import render_real_account_panel
+            st.session_state['real_workspace_view']='Preparar compañías'
+            render_real_account_panel()
+            st.write('Preparación sigue visible')
+        with patch('real_account_panel.AccountReadOnlySession') as reader,\
+             patch('real_account_panel._finish_account_read') as finish:
+            app=AppTest.from_function(hidden_account_tick).run(timeout=20)
+        self.assertFalse(app.exception)
+        self.assertFalse(app.button)
+        self.assertFalse(app.info)
+        self.assertTrue(any(x.value=='Preparación sigue visible' for x in app.markdown))
+        reader.assert_not_called();finish.assert_not_called()
+
     def setUp(self):
         self.register=self.enterContext(patch('real_live_control.register_selected_account'))
         self.proxies=[]
@@ -42,10 +59,19 @@ class RealAccountPanelTests(TestCase):
 
     def app(self):return AppTest.from_function(page,default_timeout=25).run(timeout=25)
 
+    def settle(self,app):
+        task=app.session_state['real_account_read_task']
+        deadline=monotonic()+2
+        while task.busy and monotonic()<deadline:sleep(.005)
+        self.assertFalse(task.busy)
+        app.run()
+
     def select(self,app):
         app.button(key='real_accounts_connect').click().run()
+        self.settle(app)
         ref=app.session_state['real_account_reader'].inventory['choices'][0]['ref']
         app.selectbox(key='real_account_choice').select(ref).run()
+        self.settle(app)
         return ref
 
     def test_initial_page_has_only_consult_button_and_no_implicit_selection(self):
@@ -58,6 +84,7 @@ class RealAccountPanelTests(TestCase):
         self.register.assert_not_called()
         self.assertEqual(app.session_state['test_client'].method_calls,[])
         app.button(key='real_accounts_connect').click().run()
+        self.settle(app)
         self.assertIsNone(app.selectbox(key='real_account_choice').value)
         self.register.assert_not_called()
         app.session_state['test_client'].positions.assert_not_called()
@@ -89,6 +116,7 @@ class RealAccountPanelTests(TestCase):
         app=self.app();ref=self.select(app)
         app.session_state['test_clock'][0]+=timedelta(seconds=31)
         app.button(key='real_accounts_connect').click().run()
+        self.settle(app)
         self.assertEqual(len(app.exception),0)
         self.assertEqual(app.session_state['real_selected_account_ref'],ref)
         self.assertEqual(app.session_state['test_client'].positions.call_count,2)

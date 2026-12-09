@@ -49,6 +49,7 @@ class RestoredDashboardTests(TestCase):
         store,binding=self.store()
         self.assertEqual(saved_selection(store_factory=lambda:store),dict(binding=binding,label='Cuenta ••••1234'))
         store.save.assert_not_called()
+        store.locked.assert_not_called()
 
     def test_mismatched_identity_cannot_restore_another_binding(self):
         store,_=self.store('b'*64)

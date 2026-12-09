@@ -109,7 +109,24 @@ class RealRuntimeProxy:
         """Fresh atomically published status for UI, never grants an order."""
         return self._status(display_only=True)
 
+    def display_plan(self):
+        """Atomic presentation only; queue actions keep their fresh locked reads."""
+        from real_live_storage import load_display_document
+        from real_automatic_queue import PURPOSE
+        store=self.queue.store_factory()
+        if not store.path.exists():return None
+        doc=load_display_document(store)
+        if doc.get('purpose')!=PURPOSE or not isinstance(doc.get('profiles'),dict):
+            raise ValueError('LIVE_QUEUE_INVALID')
+        plan=doc['profiles'].get(self.binding)
+        return {k:v for k,v in plan.items() if k!='history'} if plan else None
+
     def can_arm(self):return self.status().get('ready_to_arm') is True
+
+    def _rows_ready(self,rows):
+        status=self.status()
+        return status.get('ready_to_arm') is True and (not any(r.get('target')=='STEP10' for r in rows)
+            or (status.get('worker') or {}).get('step_profit_revision')==2)
 
     def arm(self,rows,*,repeat_new_signals=False,first_entry_only=True):
         store=self.control_factory()
@@ -117,7 +134,7 @@ class RealRuntimeProxy:
         if not value.get('execution_authorized') or (value.get('account') or {}).get('binding')!=self.binding:
             raise ValueError('LIVE_ACCOUNT_NOT_SELECTED')
         start,end=self.session_provider() if self.session_provider else next_official_session(self.clock())
-        return self.queue.arm(self.binding,rows,session_open=start,session_close=end,execution_ready=self.can_arm,
+        return self.queue.arm(self.binding,rows,session_open=start,session_close=end,execution_ready=lambda:self._rows_ready(rows),
             repeat_new_signals=repeat_new_signals,first_entry_only=first_entry_only)
 
     def pause(self):return self.queue.pause(self.binding)
@@ -127,7 +144,8 @@ class RealRuntimeProxy:
         with store.locked():value=control_document(store)
         if not value.get('execution_authorized') or (value.get('account') or {}).get('binding')!=self.binding:
             raise ValueError('LIVE_ACCOUNT_NOT_SELECTED')
-        return self.queue.resume(self.binding,plan_id,execution_ready=self.can_arm)
+        rows=(self.queue.read(self.binding) or {}).get('rows',[])
+        return self.queue.resume(self.binding,plan_id,execution_ready=lambda:self._rows_ready(rows))
 
     def remove_waiting(self,plan_id):return self.queue.remove_waiting(self.binding,plan_id)
 
@@ -151,7 +169,7 @@ class RealRuntimeProxy:
             sold=sum(f['quantity'] for r in sells for f in r['fills'].values())
             if bought>sold:
                 positions.append(dict(id=buy['id'],contract=buy['contract'],quantity=bought-sold,
-                    target=buy.get('exit_plan',{}).get('target','MANUAL'),state=buy['state'],
+                    target=buy.get('exit_plan',{}).get('target','MANUAL'),state=buy['state'],step_profit=buy.get('step_profit'),
                     external_close_pending=bool(buy.get('external_close_hold')),
                     exit_trigger=buy.get('exit_trigger'),pending_close=any(r['state'] not in ('FILLED','CANCELED','REJECTED','EXPIRED') for r in sells)))
         return positions

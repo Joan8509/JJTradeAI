@@ -16,6 +16,7 @@ from schwab_connection import API,SchwabError,_NoRedirect,aware
 from schwab_contracts import decimal
 from schwab_option_order_request import OptionLimitRequest
 from schwab_order_receipt import created_order_id,cancellation_accepted
+from real_entry_latency import phase
 
 
 class OrderNotDispatched(SchwabError):
@@ -34,6 +35,7 @@ class SchwabOrderGateway:
         self._draft_provider=draft_provider;self._guard=commit_guard;self._opener=opener
         self._clock=clock;self._sleep=sleeper;self._utcnow=utcnow
         self._lock=Lock();self._next_request=0.
+        self.entry_metrics=None
 
     def __repr__(self):return '<SchwabOrderGateway: isolated transport, explicit durable claims required>'
 
@@ -79,19 +81,24 @@ class SchwabOrderGateway:
             self._opener=build_opener(_NoRedirect(),HTTPSHandler(context=context))
 
     def _prepare_write(self,row,action):
-        self._admit(row,action)
+        metrics=self.entry_metrics if action=='SUBMIT' else None
+        with phase(metrics,row.get('id'),'transport_initial_guard'):
+            self._admit(row,action)
         if action=='SUBMIT':self._payload(row)  # Reject bad drafts before token refresh/wait.
         else:
             identity=row.get('broker_id')
             if (not isinstance(identity,str) or not re.fullmatch(r'[1-9][0-9]{0,18}',identity)
                 or int(identity)>9223372036854775807):raise SchwabError('ORDER_BROKER_ID_REQUIRED')
         self.prepare_transport()
-        token=self._token()
-        with self._lock:
-            delay=max(0.,self._next_request-self._clock())
-            if delay>0:self._sleep(delay)
-            self._next_request=self._clock()+1.
-        self._admit(row,action)  # State/readiness can change during OAuth/backoff.
+        with phase(metrics,row.get('id'),'authorization'):
+            token=self._token()
+        with phase(metrics,row.get('id'),'rate_wait'):
+            with self._lock:
+                delay=max(0.,self._next_request-self._clock())
+                if delay>0:self._sleep(delay)
+                self._next_request=self._clock()+1.
+        with phase(metrics,row.get('id'),'transport_final_guard'):
+            self._admit(row,action)  # Fresh state after OAuth/backoff.
         path='/trader/v1/accounts/'+self._account+'/orders'
         data=json.dumps(self._payload(row),separators=(',',':')).encode() if action=='SUBMIT' else None
         if action=='CANCEL':path+='/'+row['broker_id']
@@ -107,10 +114,12 @@ class SchwabOrderGateway:
             raise OrderNotDispatched(code) from None
         failure=None
         try:
-            with self._opener.open(request,timeout=15) as response:
-                body=response.read(4097)
-                return (created_order_id(response.status,response.headers,account_hash=self._account,body=body)
-                    if action=='SUBMIT' else cancellation_accepted(response.status,body=body))
+            metrics=self.entry_metrics if action=='SUBMIT' else None
+            with phase(metrics,row.get('id'),'order_http'):
+                with self._opener.open(request,timeout=15) as response:
+                    body=response.read(4097)
+                    return (created_order_id(response.status,response.headers,account_hash=self._account,body=body)
+                        if action=='SUBMIT' else cancellation_accepted(response.status,body=body))
         except HTTPError as error:
             delay=None
             if error.code==429:

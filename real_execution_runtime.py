@@ -28,21 +28,28 @@ def connect_live_execution(context, *, quote_contract, entry_ready, signal_curre
         entry_admission=entry_admission,exit_session_provider=exit_session_provider,entry_quote_provider=entry_quote_provider,entry_cost=entry_cost)
     gateway=gateway_factory(account_hash=context.account_hash,account_binding=context.binding,oauth=context.oauth,
         draft_provider=service.draft_for,commit_guard=service.commit_guard,utcnow=clock)
+    from real_entry_latency import EntryLatency
+    metrics=EntryLatency(clock=clock)
+    service.entry_metrics=metrics;gateway.entry_metrics=metrics
 
     def grant(binding,identity,action):
         if binding!=context.binding:return False
+        if action=='SUBMIT' and identity in service._active_entry_submissions:
+            return service.active_entry_grant(binding,identity)
+        if action=='SUBMIT' and identity in service._active_exit_submissions:
+            return service.active_exit_grant(binding,identity)
         row=next((r for r in ledger.requests(binding) if r['id']==identity),None)
         if row is None:return False
         if action=='CANCEL':return row['broker_id'] is not None
         if action!='SUBMIT':return False
         service.draft_for(row)
         if row['instruction']=='BUY_TO_OPEN':
-            key=service._entry_signals.get(identity)
-            return (key is not None and entry_ready() is True and signal_current(key) is True
-                and service.entry_admission(service.draft_for(row)) is True)
+            # An old prepared row or a restarted process is not a live dispatch.
+            return False
         return row.get('parent_id') is not None
 
     service.coordinator=RealOrderCoordinator(ledger,gateway,grant,receipts=submission_receipts)
+    service.coordinator.entry_metrics=metrics
     return service
 
 
@@ -60,28 +67,44 @@ class RealExecutionWorker:
         coordinator=getattr(execution,'coordinator',None)
         if coordinator is not None:coordinator.submission_observer=self._order_wake.set
         self._threads=[];self._heartbeat={};self._last_errors={};self._turn_seconds={}
+        execution.order_observation_observer=self._observed_order
         self._running_since={};self._slow_turns={}
         self.preparation=preparation
         self.separate_observation=separate_observation;self.notices=notices
         self.targets=None
         self.signal_symbols=signal_symbols
         self.external_closes=None
+        self.commands=None
+        self.diagnostics=None
+        if getattr(execution,'entry_requote_enabled',False) is True:
+            execution.set_entry_quote_wakeup(self._order_wake.set)
 
     def start(self):
         with self._mutex:
             if self._threads:raise RuntimeError('LIVE_WORKER_ALREADY_STARTED')
             roles=[('exits',.2 if self.separate_observation else 1.),('entries',.2)]
             if self.separate_observation:roles.append(('orders',1.))
+            if getattr(self.execution,'entry_requote_enabled',False) is True:roles.append(('entry_quotes',.5))
             if self.notices is not None:roles.append(('notices',.5))
             if self.targets is not None:roles.append(('targets',.2))
             if self.external_closes is not None:roles.append(('external_closes',2.))
             if self.preparation is not None:roles.append(('preparation',2.))
+            if self.commands is not None:roles.append(('commands',.2))
+            if self.diagnostics is not None:roles.append(('diagnostics',.2))
             for role,interval in roles:
                 thread=Thread(target=self._loop,args=(role,interval),name='JJTrade-real-'+role,daemon=True)
                 self._threads.append(thread)
             for thread in self._threads:thread.start()
 
     def notify_signal(self):self._wake.set()
+
+    def _observed_order(self,row):
+        # Called AFTER one exact broker snapshot has been durably reconciled.
+        # Event signals only: a slow later GET cannot postpone exits or notices.
+        if row.get('fills'):
+            self._exit_wake.set();self._notice_wake.set();self._target_wake.set()
+        if row.get('fills') or row.get('state') in ('CANCELED','REJECTED','EXPIRED'):
+            self._wake.set()
 
     def _loop(self,role,interval):
         while not self._stop.is_set():
@@ -103,10 +126,14 @@ class RealExecutionWorker:
                         # Confirmed evidence can release a reservation or change
                         # owned size. Check exits without the periodic wait.
                         self._exit_wake.set()
+                        self._wake.set()
                 elif role=='notices':self.notices.step()
                 elif role=='targets':self.targets.step()
                 elif role=='external_closes':self.external_closes.step()
                 elif role=='preparation':self.preparation.step()
+                elif role=='entry_quotes':self.execution.observe_pending_entry_quotes()
+                elif role=='commands':self.commands()
+                elif role=='diagnostics':self.diagnostics()
                 else:
                     kwargs=dict(monitor=False)
                     if self.signal_symbols is not None:kwargs['signal_symbols']=self.signal_symbols
@@ -117,6 +144,8 @@ class RealExecutionWorker:
                     'LIVE_EXECUTION_NOTICE_UNAVAILABLE' if role=='notices' else
                     'LIVE_BROKER_TARGET_UNAVAILABLE' if role=='targets' else
                     'LIVE_EXTERNAL_CLOSE_MONITOR_UNAVAILABLE' if role=='external_closes' else
+                    'LIVE_MANUAL_COMMANDS_UNAVAILABLE' if role=='commands' else
+                    'LIVE_ENTRY_DIAGNOSTICS_UNAVAILABLE' if role=='diagnostics' else
                     'LIVE_PREPARATION_UNAVAILABLE' if role=='preparation' else 'LIVE_ENTRY_REQUIRES_REVIEW')
             with self._mutex:
                 self._heartbeat[role]=self._clock();self._last_errors[role]=error
@@ -154,11 +183,31 @@ class RealExecutionWorker:
                     old=self._slow_turns.get(role,{})
                     self._slow_turns[role]=dict(seconds=active[role],count=old.get('count',0),frames=stack)
             return dict(started=bool(self._threads),
+                entry_dispatch_latency_revision=__import__('real_entry_latency').REVISION,
+                entry_guard_snapshot_revision=__import__('real_execution_service').ENTRY_GUARD_SNAPSHOT_REVISION,
+                entry_active_grant_revision=1,entry_confirmation_wakeup_revision=1,
+                exit_dispatch_recovery_revision=__import__('real_execution_service').EXIT_DISPATCH_RECOVERY_REVISION,
+                order_confirmation_fast_revision=__import__('real_execution_service').ORDER_CONFIRMATION_FAST_REVISION,
+                current_publication_revision=__import__('real_live_storage').CURRENT_PUBLICATION_REVISION,
+                bounded_storage_mutex_revision=__import__('real_live_storage').BOUNDED_MUTEX_REVISION,
+                entry_deferred_diagnostics_revision=1 if self.diagnostics is not None else 0,
+                entry_queue_current_revision=__import__('real_automatic_queue').CURRENT_PLAN_READ_REVISION,
+                entry_dispatch_timing=(self.execution.entry_metrics.snapshot()
+                    if getattr(self.execution,'entry_metrics',None) is not None else {}),
                 monitor_latency_revision=1,exit_observation_wakeup_revision=1,
+                manual_command_isolation_revision=1 if self.commands is not None else 0,
+                commands_current=bool(self.commands is None or (not self._stop.is_set() and
+                    'commands' in self._heartbeat and now-self._heartbeat['commands']<3 and
+                    self._last_errors.get('commands') is None)),
+                external_close_attribution_revision=__import__('real_external_closes').EXTERNAL_CLOSE_ATTRIBUTION_REVISION,
+                step_profit_revision=__import__('real_step_profit').REVISION,
+                entry_requote_revision=__import__('real_entry_requote').REVISION,
+                entry_requote_enabled=getattr(self.execution,'entry_requote_enabled',False) is True,
+                step_exit_watch_revision=__import__('real_execution_service').STEP_EXIT_WATCH_REVISION,
                 stop_exit_recovery_revision=__import__('real_execution_service').STOP_EXIT_RECOVERY_REVISION,active_turn_seconds=active,
                 slow_turns={role:dict(value,frames=[dict(f) for f in value['frames']]) for role,value in self._slow_turns.items()},
                 market_wakeup_revision=1,market_wakeup_native=bool(getattr(self._wake,'native',False)),
-                entry_signal_hints_revision=1 if self.signal_symbols is not None else 0,
+                entry_signal_hints_revision=getattr(self.signal_symbols,'revision',1) if self.signal_symbols is not None else 0,
                 external_closes_current=bool(self.external_closes is None or (not self._stop.is_set() and
                     'external_closes' in self._heartbeat and now-self._heartbeat['external_closes']<5 and
                     self._last_errors.get('external_closes') is None)),

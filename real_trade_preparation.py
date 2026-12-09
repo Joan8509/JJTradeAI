@@ -10,7 +10,7 @@ from schwab_connection import EncryptedSchwabStore,SchwabError,aware
 from real_live_storage import RealEncryptedStore
 
 ROOT=Path(__file__).resolve().parent
-TARGETS=('10','20','35','100','MANUAL')
+TARGETS=('10','20','35','100','STEP10','MANUAL')
 PURPOSE='REAL_PREPARATION_ONLY_V1'
 
 

@@ -6,6 +6,8 @@ from real_order_ledger import TERMINAL,RealOrderBlocked
 from schwab_connection import aware
 from schwab_execution_snapshot import normalize_execution_snapshot
 
+EXTERNAL_CLOSE_ATTRIBUTION_REVISION=2
+
 
 def _order_legs(order,depth=0):
     if not isinstance(order,dict) or depth>5:return []
@@ -42,6 +44,11 @@ class ExternalManualCloses:
         start=min(aware(datetime.fromisoformat(p['created_at'])) for p in parents)
         orders=self.read_orders(start,now)
         if not isinstance(orders,list):raise RealOrderBlocked('EXTERNAL_CLOSE_ORDERS_UNAVAILABLE')
+        # The account GET runs concurrently with app submissions and fills.
+        # Its response must be compared with the journal AFTER the GET.
+        rows=execution.ledger.requests(binding)
+        current={r['id']:r for r in rows}
+        parents=[current[p['id']] for p in parents if p['id'] in current]
         known={str(r['broker_id']) for r in rows if r.get('broker_id')}
         for parent in parents:
             ids=set(parent.get('external_close_ids',()))-set(parent.get('external_close_resolved',()))
@@ -60,10 +67,20 @@ class ExternalManualCloses:
                     (leg.get('instrument') or {}).get('symbol')==parent['contract']]
                 if any(leg.get('instruction')=='SELL_TO_CLOSE' for leg in matching):ids.add(identity)
                 if any(leg.get('instruction')=='BUY_TO_OPEN' for leg in matching):same_contract_buys.append(identity)
-            if not ids:continue
+            if not ids and not parent.get('external_close_hold'):continue
             try:
-                if not parent.get('external_close_hold') or not ids<=set(parent.get('external_close_ids',())):
-                    execution.ledger.flag_external_close(binding,parent['id'],ids)
+                # Recheck exact IDs under the journal lock as well: an ACK can
+                # also arrive between the refreshed read and this decision.
+                attribution=execution.ledger.attribute_external_closes(binding,parent['id'],ids)
+                parent=attribution['parent'];ids=set(attribution['broker_ids'])
+                if not ids:
+                    self._publish(parent,'APP_ORDER_IDENTITY_CONFIRMED',detected=False)
+                    continue
+                if attribution['pending_app_identity']:
+                    self._publish(parent,'WAITING_APP_ORDER_IDENTITY',detected=False,review=True)
+                    continue
+                same_contract_buys=[identity for identity in same_contract_buys
+                    if identity not in attribution['known_broker_ids']]
                 self._publish(parent,'MANUAL_CLOSE_DETECTED',detected=True)
                 # Persist before any network action. A later close never rearms.
                 plan=self.queue.read(binding)
@@ -107,6 +124,9 @@ class ExternalManualCloses:
         execution=self.execution;binding=execution.binding
         rows=execution.ledger.requests(binding)
         active=[r for r in rows if (r['id']==parent['id'] or r.get('parent_id')==parent['id']) and r['state'] not in TERMINAL]
+        # Do not cancel a known target before encountering an unidentified app
+        # submission later in the list. Attribution must finish first.
+        if any(not r.get('broker_id') and r['state']!='PREPARED' for r in active):return False
         for row in active:
             if row['state']=='PREPARED' and not row.get('broker_id'):
                 execution.ledger.abandon_prepared(binding,row['id']);continue

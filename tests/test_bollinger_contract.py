@@ -168,7 +168,9 @@ class BollingerContractTests(unittest.TestCase):
         self.now += timedelta(seconds=3)
         self.assertEqual(geometry.observe(trade(104., source, 3), source)[1], 'EXIT')
         self.now += timedelta(microseconds=1)
-        self.assertEqual(geometry.observe(trade(104., source, 4), source)[1], 'DISCONNECTED_OR_STALE')
+        delayed,reason=geometry.observe(trade(104., source, 4), source)
+        self.assertEqual(reason,'STALE_EVIDENCE_ONLY')
+        self.assertIsNone(delayed['signal'])  # Evidence is retained; an old quote never authorizes entry.
         self.assertEqual(geometry.observe(trade(104., self.now+timedelta(microseconds=1), 5), self.now)[1],
                          'DISCONNECTED_OR_STALE')
 

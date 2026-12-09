@@ -6,11 +6,10 @@ import csv
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
-import pandas as pd
-
-from live_market import normalize_minute_bars
+if TYPE_CHECKING:
+    import pandas as pd
 
 
 DEFAULT_OPTION_RANGES_PATH = Path(__file__).resolve().parent / "config" / "option_price_ranges.csv"
@@ -76,6 +75,8 @@ def calculate_price_range(
     level_lookback: int = 20,
 ) -> dict[str, Any] | None:
     """Resume precio, rango ATR y niveles recientes; no proyecta garantías."""
+    import pandas as pd
+    from live_market import normalize_minute_bars
     if len(minute_bars.index) == 0:
         return None
     bars = normalize_minute_bars(minute_bars)

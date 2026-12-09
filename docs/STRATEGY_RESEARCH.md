@@ -169,3 +169,121 @@ en segundo plano sin detener el scanner:
 El scanner ya abierto no recarga cambios de Python. Las correcciones en sus
 módulos se aplicarán en su siguiente reinicio; el informe de investigación
 usa un proceso nuevo y sus propias restricciones temporales desde ahora.
+
+## Comparacion offline de una segunda estrategia — 7 diciembre 2026
+
+El usuario busca oportunidades cuando la estrategia Bollinger vigente no aparece.
+Se probaron hipotesis fijas con 19 fuentes congeladas IEX regular y 87 sesiones
+del 31 de julio al 2 de diciembre. No se activo un detector adicional ni se
+cambiaron las compras, salidas o colas. Script `scripts/study_complementary_entries.py`.
+
+La ruptura de apertura usa las primeras cinco barras completas de un minuto,
+su direccion y el primer cierre fuera del rango antes de las10:30. Su variante
+de actividad exige volumen de apertura >=1.5 veces la mediana de exactamente20
+sesiones previas con apertura completa. El retest exige tocar el nivel despues
+de la ruptura y cerrar direccionalmente fuera en los siguientes cinco minutos;
+un cierre intermedio dentro lo invalida. Son reglas de estudio, no autorizadas
+como nueva estrategia de compra. La primera confirmacion ORB posible es09:36
+en esta referencia de cierres de minuto; no se promete entrar a09:30.
+
+El retroceso aVWAP usa HLC3 ponderado por volumen IEX de cada minuto desde09:30,
+20 minutos previos completos, tres cierres alineados, pendiente del VWAP previa
+y una mecha tocando el VWAP conocido antes de la vela con cierre direccional
+fuera de su VWAP previo y actual. No equivale al VWAP consolidado de trades.
+
+Se entra idealmente al open del minuto posterior a confirmar. Cada camino
+futuro exige todos los minutos reales; no se rellenan huecos. Se comparan dos
+carreras del precio de la accion/ETF: +0.10% frente a−0.20%, y+0.25% frente
+a−0.25%. Estas cifras no representan objetivos o stops de una opcion.
+
+Resultados de la carrera simetrica +0.25%/−0.25% en los30min siguientes:
+
+| Variante | Señales | Fechas con señal/87 | Caminos completos | Objetivo primero | Stop primero | Ambiguos | Ninguno |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cambio de Tendencia Hora (referencia previa) |128|54|118|43|44|1|30|
+| Ruptura de apertura5min |1088|85|933|461|379|13|80|
+| Ruptura + retest |198|76|177|91|69|1|16|
+| Ruptura + actividad elevada |187|60|183|102|68|4|9|
+| Retroceso VWAP |727|85|659|262|270|0|127|
+
+La variante con actividad elevada merece prioridad de observacion. Su media
+conservadora bruta en la accion fue+0.04235%, quedo en+0.00235% tras friccion
+hipotetica de2puntosbasicos porlado y fue negativa con5porlado. Los ambiguos se
+cargan como stop, los gaps al open observado y los casos sin toque al cierre
+del horizonte. El margen es estrecho; no establece alta certeza para opciones.
+La carrera alternativa +0.10%/−0.20% no mostro ventaja robusta en estas variantes.
+
+La referencia de primera señal por dia de actividad elevada genero60casos,
+58completos:38objetivosprimero,14stops,3ambiguos,3sin toque; dos desconocidos.
+El65.5% de objetivo primero no es una tasa de acierto de la app: hubo empates
+en24de60dias y resultados distintos entre candidatas en13. Desempatar poralfabeto
+no modela que contrato seria asequible ni cual responderia primero. Se preservan
+todos los resultados, incluidos los de compañias o periodos desfavorables.
+
+No se midio cuantos de esos dias carecian de BBV vigente: el historial regular
+de un minuto no reconstruye fielmente Pre/Post y la ventana intraminuto30s.
+Las particiones70/30 usan datos ya examinados y no son validacion independiente.
+El remuestreo porfecha contempla dependencia entre compañias, no todos los sesgos.
+
+El paso recomendado es comparar prospectivamente en simulacion BBVsolo frente
+aBBV+ORBactividad, con las mismas cotizaciones de contratos, saldo, seleccion,
+objetivo elegido, stop20 y restriccion de primeraoperacion global. Medir dias
+adicionales, resultado neto, retrasos/spreads y operaciones BBV posteriores que
+quedarian desplazadas por una entrada anterior. No se propone operar a diario
+sin condiciones ni modificar limites reales a partir de este estudio.
+
+Referencia externa primaria: [Zarattini, Barbon y Aziz (2024), Universidad de
+St. Gallen](https://alexandria.unisg.ch/server/api/core/bitstreams/3c2989c4-688d-4d78-8a71-f02690990d51/content).
+Motiva investigar ORB con actividad elevada. El estudio local no replica su
+universo, seleccion, stops o cartera ni atribuye sus resultados a opciones.
+
+Validacion:17pruebas nuevas y19existentes,36correctas. Auditoria independiente
+recalcula19hashes,8582caminos y17164carreras desde los precios originales, con
+comprobaciones de costes, calendario, denominadores y empates. Evidencia privada
+en `exports/trade_review/2026-12-07_complementary_entries/`: REPORT.html,
+analysis.json, provenance.json, validation.json, validate.py ytests.log.
+No consultas a la base viva, broker, avisos, reinicios ni cambios en operaciones.
+
+## Apertura en exportaciones TC2000 — 7 diciembre 2026, 15:04 ET
+
+Se contrastan ORB5 y ORB15 sobre seis exportaciones de un minuto proporcionadas
+por el usuario: AAPL, GLD, IWM, QQQ, SLV y SPY. Aperturas completas disponibles
+2/3/4/7 de diciembre:24simbolo-sesion, solo cuatro fechas correlacionadas.
+1Dic empieza10:31 y no se usa para apertura. Sin volumen ni pre/post, por lo
+que esta muestra no valida la variante ORB+RVOL1.5x20aperturas.
+
+Cada sesion completa contiene390filas09:31..16:00, consistente con etiquetas
+de cierre de minuto. Se estudia esa inferencia normalizando menos60segundos;
+metadata del proveedor no confirma el convenio. Baseline sin desplazamiento
+conservado: ninguna apertura exacta09:30 disponible, no ausencia de estrategia.
+No trasladar esta normalizacion a feeds que etiquetan inicio de minuto.
+
+Reglas fijadas antes del replay: direccion del primer rango5/15min, primera
+ruptura confirmada por cierre posterior1min en esa direccion antes10:30,
+entrada ideal alopen siguiente. Sin seleccionar el mejor simbolo por futuro.
+Objetivo/stop diagnostico subyacente+.25/-.25 en30min: ORB5 tiene13senales,
+7objetivo primero/6stop; ORB15 tiene14,9objetivo/3stop/2ninguno. Carrera+.1/-.2
+da12/13 y11/14objetivo primero, pero no demuestra ganar10%con opciones.
+Las variantes comparten eventos y la mejor de esta muestra puede no dominar
+prospectivamente. QQQ3Dic favorece temprano, IWM2Dic favorece esperar15min.
+
+Retraso hipotetico1min, conservando finaloriginal30min, reduce objetivos
+simetricos7a4 y9a7. Incluye distinto precio y un minuto menos de recorrido;
+no se atribuye a latencia observada de la app. Costes/Ask/Bid reales de opcion
+ausentes. Ninguna condicion BBV, SIM o REAL ha cambiado ni se activa otro radar.
+
+Auditoria independiente Decimal de CSV:6hashes/27formaciones/135caminos/
+270carreras correctos. Fuentes, protocolo, resultados por evento, baseline de
+horas y auditoria privados en `exports/trade_review/2026-12-07_tc_opening/`.
+Pendiente ampliar30-60sesiones con volumen, confirmar etiquetas de tiempo y
+evaluar entrada/salida con cotizaciones de contratos y primera compania global.
+
+Siguiente protocolo propuesto15:10ET, aun sin implementacion: reunir60sesiones
+1mOHLCV por simbolo;20iniciales para referencia de actividad y40evaluables si
+completas. Comparar ORB5/15 con/sin1.5xmediana20aperturas previas del mismo ancho
+de ventana. No elegir ni optimizar por las cuatro fechas ya examinadas. Retener
+periodo posterior no visto para validacion; el historialIEX87sesiones ya usado
+no es holdoutnuevo. Antes de faseprospectiva de opciones confirmar etiquetasTC,
+calidad/cobertura ydefinir adquisicion deAsk/Bidsin afectar la operacionactual.
+Simulacion futura debe medir10%antes20%, costes, contrato elegible yprimeraempresa,
+oportunidades añadidas yBBVposteriores desplazadas; no solo cantidad de senales.

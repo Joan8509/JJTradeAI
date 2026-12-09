@@ -10,6 +10,19 @@ from tests import test_schwab_option_order_request as f
 from tests import test_real_live_adapters as adapters
 
 class OptionEvidenceRecorderTests(TestCase):
+    def test_rejected_entry_quote_keeps_real_timestamp_without_entry_database_io(self):
+        with TemporaryDirectory() as tmp:
+            rec=OptionEvidenceRecorder(Path(tmp)/'quotes.db',clock=lambda:f.NOW)
+            contract=replace(f.contract(),snapshot=replace(f.contract().snapshot,bid=9.97,ask=10.))
+            with patch('option_evidence_recorder.sqlite3.connect',side_effect=AssertionError('ENTRY_IO')):
+                self.assertTrue(rec.publish((contract,),phase='ENTRY_REJECTED',symbol='AAPL',signal_key='FIXED'))
+            rec.start();rec.stop()
+            with closing(sqlite3.connect(rec.path)) as db:
+                row=db.execute('SELECT phase,quote_at,payload FROM quotes').fetchone()
+            self.assertEqual(row[0],'ENTRY_REJECTED')
+            self.assertEqual(row[1],contract.snapshot.quote_timestamp.isoformat())
+            self.assertEqual(json.loads(row[2])['ask'],10.)
+
     def test_publish_never_opens_a_database_and_full_queue_drops(self):
         with TemporaryDirectory() as tmp:
             rec=OptionEvidenceRecorder(Path(tmp)/'quotes.db',capacity=1,clock=lambda:f.NOW)

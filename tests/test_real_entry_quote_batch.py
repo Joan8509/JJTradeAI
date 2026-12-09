@@ -73,6 +73,83 @@ class RealEntryQuoteBatchTests(TestCase):
         self.client.chain.assert_called_once()
         self.client.quotes.assert_not_called()
 
+    def test_explicit_next_expiry_refresh_preserves_complete_calendar(self):
+        later=self.full.expirations[0]+timedelta(days=3)
+        self.data.cache[('AMZN','CALL')]=replace(self.full,expirations=self.full.expirations+(later,))
+        payload=payload_fixture()
+        strikes=payload['callExpDateMap'].pop('2026-10-23:7')
+        contract=strikes['100.0'][0]
+        contract.update(symbol='AMZN  '+later.strftime('%y%m%d')+'C00100000',
+            expirationDate=later.isoformat()+'T20:00:00Z')
+        payload['callExpDateMap'][later.isoformat()+':10']=strikes
+        self.client.chain.return_value=payload
+        result=self.data.get_catalog_chain('AMZN','CALL',self.at,expiration=later,allow_next_expiration=True)
+        self.client.chain.assert_called_once_with('AMZN','CALL',later,later,self.at)
+        self.assertEqual(result.expirations,self.full.expirations+(later,))
+        self.assertEqual(result.chain.contracts[0].snapshot.expiration,later)
+        self.assertIs(self.data.catalog_cache[('AMZN','CALL',later)],result)
+
+    def test_unapproved_or_third_expiry_is_rejected_before_http(self):
+        first=self.full.expirations[0];second=first+timedelta(days=3);third=first+timedelta(days=7)
+        self.data.cache[('AMZN','CALL')]=replace(self.full,expirations=(first,second,third))
+        for expiry,enabled in ((second,False),(third,True)):
+            with self.assertRaisesRegex(ValueError,'EXPIRATION_NOT_ALLOWED'):
+                self.data.get_catalog_chain('AMZN','CALL',self.at,expiration=expiry,allow_next_expiration=enabled)
+        self.client.chain.assert_not_called();self.client.quotes.assert_not_called()
+
+    def test_real_negative_catalog_refreshes_after_one_second_without_waiting_five(self):
+        self.data.entry_catalog_recovery=True
+        self.payload[self.code]['quote'].update(bidPrice=2.97,askPrice=3.00)
+        rejected=self.data.get_catalog_chain('AMZN','CALL',self.at)
+        self.assertEqual(manual_candidates(state_fixture(self.at),rejected,'AMZN','CALL',self.at)[2],())
+        self.payload[self.code]['quote'].update(bidPrice=1.97,askPrice=2.00)
+        later=self.at+timedelta(seconds=2)
+        stamp=int(later.timestamp()*1000)
+        self.payload[self.code]['quote']['quoteTime']=stamp
+        self.payload['AMZN']['quote']['quoteTime']=stamp
+        recovered=self.data.get_catalog_chain('AMZN','CALL',later)
+        self.assertEqual(len(manual_candidates(state_fixture(later),recovered,'AMZN','CALL',later)[2]),1)
+        self.assertEqual(self.client.quotes.call_count,2)
+        self.assertEqual(self.client.full_chain.call_count,1)
+
+    def test_real_refresh_recovers_contract_missing_from_initial_valid_quote_subset(self):
+        self.data.entry_catalog_recovery=True
+        payload=payload_fixture();strikes=payload['callExpDateMap']['2026-10-23:7']
+        first=strikes['100.0'][0];first.update(bid=2.97,ask=3.00)
+        missing=deepcopy(first)
+        missing.update(symbol='AMZN  261023C00101000',strikePrice=101.,bid=0.,ask=2.00,bidSize=0)
+        strikes['101.0']=[missing]
+        self.client.full_chain.return_value=payload
+        self.data.cache.clear();self.data.get_chain('AMZN','CALL',NOW)
+        self.assertEqual(len(self.data.cache[('AMZN','CALL')].chain.contracts),1)
+        fresh=deepcopy(payload);fresh['callExpDateMap']['2026-10-23:7']['101.0'][0].update(bid=1.97,bidSize=10)
+        stamp=int(self.at.timestamp()*1000)
+        fresh['underlying']['quoteTime']=stamp
+        for items in fresh['callExpDateMap']['2026-10-23:7'].values():
+            for item in items:item['quoteTimeInLong']=stamp
+        self.client.chain.return_value=fresh
+        result=self.data.get_catalog_chain('AMZN','CALL',self.at)
+        eligible=manual_candidates(state_fixture(self.at),result,'AMZN','CALL',self.at)[2]
+        self.assertEqual([c.snapshot.symbol for c in eligible],[missing['symbol']])
+        self.client.chain.assert_called_once_with('AMZN','CALL',result.expirations[0],result.expirations[0],self.at)
+        self.client.quotes.assert_not_called()
+        self.assertEqual(len(result.strike_inventory),2)
+
+    def test_recovery_does_not_promote_an_unquoted_sixth_otm_to_first(self):
+        self.data.entry_catalog_recovery=True
+        payload=payload_fixture();strikes=payload['callExpDateMap']['2026-10-23:7']
+        template=deepcopy(strikes['100.0'][0]);strikes.clear()
+        for strike in range(105,111):
+            item=deepcopy(template);item.update(symbol=f'AMZN  261023C{strike*1000:08d}',strikePrice=float(strike),
+                bid=0 if strike<110 else 1.97,ask=2.,bidSize=0 if strike<110 else 10)
+            strikes[str(float(strike))]=[item]
+        self.client.full_chain.return_value=payload;self.client.chain.return_value=payload
+        self.data.cache.clear();self.data.get_chain('AMZN','CALL',NOW)
+        result=self.data.get_catalog_chain('AMZN','CALL',self.at)
+        self.assertEqual(manual_candidates(state_fixture(self.at),result,'AMZN','CALL',self.at)[2],())
+        self.assertEqual(len(result.strike_inventory),6)
+        self.client.chain.assert_called_once()
+
     def test_failure_retains_cooldown_without_second_http_or_stale_fallback(self):
         self.client.quotes.side_effect=TimeoutError()
         with self.assertRaises(ManualDataError):self.data.get_catalog_chain('AMZN','CALL',self.at)

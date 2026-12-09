@@ -6,7 +6,7 @@ production order wiring remains unavailable until its protocol is verified.
 """
 from contextlib import contextmanager
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 import re,secrets
 
@@ -15,6 +15,7 @@ from real_live_storage import RealEncryptedStore as EncryptedSchwabStore
 from real_live_storage import load_display_document
 from schwab_contracts import decimal,positive_int
 from schwab_reconciliation import normalize_order
+from real_entry_latency import phase
 
 PURPOSE='REAL_ORDER_JOURNAL_V1'
 JOURNAL_CHANGE_ONLY_REVISION=1
@@ -26,6 +27,7 @@ class RealOrderBlocked(RuntimeError):pass
 
 
 class RealOrderStore(EncryptedSchwabStore):
+    reuse_identical_publication=True
     def __init__(self):
         self.path=Path(__file__).resolve().parent/'exports/private_runtime/real_orders.dpapi'
 
@@ -96,7 +98,8 @@ class RealOrderLedger:
 
     def prepare(self,binding,*,intent,contract,instruction,quantity,limit,expires_at,price_increment,
                 exit_plan=None,parent_id=None,enforce_symbol_exposure=False,price_validation='VERIFIED_INCREMENT',estimated_cost=None,
-                price_proof=None,exit_role=None,exit_retry_proof=None):
+                price_proof=None,exit_role=None,exit_retry_proof=None,entry_signal=None,entry_retry_of=None,
+                require_no_external_close_hold=False):
         """Reserve only owned closes; persist no inferred account-wide positions."""
         _key(binding);positive_int(quantity)
         if (not isinstance(intent,str) or not 1<=len(intent)<=256 or
@@ -112,6 +115,12 @@ class RealOrderLedger:
             increment=decimal(price_increment)
             if increment<=0 or limit%increment!=0:raise RealOrderBlocked('PRICE_INCREMENT_NOT_VERIFIED')
         if estimated_cost is not None and decimal(estimated_cost)<limit*100*quantity:raise RealOrderBlocked('ENTRY_COST_INVALID')
+        if entry_signal is not None:
+            if (instruction!='BUY_TO_OPEN' or not isinstance(entry_signal,dict) or set(entry_signal)!={'key','first_at'}
+                    or not isinstance(entry_signal['key'],str) or not 1<=len(entry_signal['key'])<=160):
+                raise RealOrderBlocked('ENTRY_SIGNAL_PROOF_INVALID')
+            aware(datetime.fromisoformat(entry_signal['first_at']))
+        if entry_retry_of is not None and entry_signal is None:raise RealOrderBlocked('ENTRY_REQUOTE_PARENT_INVALID')
         expires=aware(expires_at);now=aware(self.clock())
         if expires<=now:raise RealOrderBlocked('REQUEST_EXPIRED')
         if price_validation=='SCHWAB_PREVIEWED_LIMIT':
@@ -123,12 +132,17 @@ class RealOrderLedger:
         if exit_plan is not None:
             if instruction!='BUY_TO_OPEN' or not isinstance(exit_plan,dict) or set(exit_plan)!={'target','stop','session_close'}:
                 raise RealOrderBlocked('EXIT_PLAN_INVALID')
-            if exit_plan['target'] not in ('10','20','35','100','MANUAL') or exit_plan['stop']!='20':
+            if exit_plan['target'] not in ('10','20','35','100','STEP10','MANUAL') or exit_plan['stop']!='20':
                 raise RealOrderBlocked('EXIT_PLAN_INVALID')
             if aware(datetime.fromisoformat(exit_plan['session_close']))<=now:raise RealOrderBlocked('EXIT_PLAN_INVALID')
         symbol=re.match(r'([A-Z0-9.]{1,8}) *\d{6}[CP]\d{8}',contract).group(1)
         with self._document(write=True) as doc:
             rows=[r for r in doc['requests'].values() if r['account']==binding]
+            # Entry service checks this in the same transaction as its durable
+            # reservation, rather than decrypting the journal once beforehand.
+            if (instruction=='BUY_TO_OPEN' and require_no_external_close_hold
+                    and any(r.get('external_close_hold') for r in rows)):
+                raise RealOrderBlocked('LIVE_EXTERNAL_CLOSE_REQUIRES_RECONCILIATION')
             existing=next((r for r in rows if r['intent']==intent),None)
             if existing:
                 if (existing['contract'],existing['instruction'],existing['quantity'],decimal(existing['limit']))!=(contract,instruction,quantity,limit):
@@ -137,7 +151,19 @@ class RealOrderLedger:
                     raise RealOrderBlocked('INTENT_ALREADY_BOUND')
                 if existing.get('price_validation','VERIFIED_INCREMENT')!=price_validation:raise RealOrderBlocked('INTENT_ALREADY_BOUND')
                 if existing.get('price_proof')!=price_proof or existing.get('exit_role')!=exit_role:raise RealOrderBlocked('INTENT_ALREADY_BOUND')
+                if existing.get('entry_signal')!=entry_signal or existing.get('entry_retry_of')!=entry_retry_of:
+                    raise RealOrderBlocked('INTENT_ALREADY_BOUND')
                 return deepcopy(existing)
+            retry_parent=None
+            if entry_retry_of is not None:
+                from real_entry_requote import eligible,intent_for
+                retry_parent=self._row(doc,binding,entry_retry_of)
+                if (not eligible(retry_parent,now) or retry_parent.get('entry_requote_request')
+                        or intent!=intent_for(entry_signal['key'],entry_retry_of)
+                        or retry_parent.get('entry_signal')!=entry_signal
+                        or (retry_parent['contract'],retry_parent['quantity'],retry_parent.get('exit_plan'))!=(contract,quantity,exit_plan)
+                        or expires>aware(datetime.fromisoformat(entry_signal['first_at']))+timedelta(seconds=30)):
+                    raise RealOrderBlocked('ENTRY_REQUOTE_PARENT_INVALID')
             if instruction=='BUY_TO_OPEN':
                 if any(r['state'] in UNCERTAIN for r in rows):raise RealOrderBlocked('ACCOUNT_HAS_UNCERTAIN_ORDER')
                 if any(r['contract']==contract and r['state'] not in TERMINAL for r in rows):
@@ -178,6 +204,9 @@ class RealOrderLedger:
                 fills={},created_at=now.isoformat(),issues=[],terminal_state=None,price_validation=price_validation)
             if exit_plan is not None:row['exit_plan']=deepcopy(exit_plan)
             if estimated_cost is not None:row['estimated_cost']=str(decimal(estimated_cost))
+            if entry_signal is not None:row['entry_signal']=deepcopy(entry_signal)
+            if entry_retry_of is not None:
+                row['entry_retry_of']=entry_retry_of;retry_parent['entry_requote_request']=identity
             if parent_id is not None:row['parent_id']=parent_id
             if exit_retry_proof is not None:
                 row['exit_recovery_proof']=deepcopy(exit_retry_proof)
@@ -188,13 +217,36 @@ class RealOrderLedger:
 
     def trigger_exit(self,binding,identity,reason):
         """Persist a local trigger before dispatch; STOP never reverts to profit."""
-        if reason not in ('STOP','TARGET','MANUAL'):raise RealOrderBlocked('EXIT_REASON_INVALID')
+        if reason not in ('STOP','TARGET','MANUAL','STEP'):raise RealOrderBlocked('EXIT_REASON_INVALID')
         with self._document(write=True) as doc:
             row=self._row(doc,binding,identity)
             if row['instruction']!='BUY_TO_OPEN' or not row.get('exit_plan'):
                 raise RealOrderBlocked('EXIT_PLAN_REQUIRED')
             if row.get('exit_trigger')!='STOP':row['exit_trigger']=reason
             doc['events'].append(dict(request=identity,exit_trigger=row['exit_trigger'],at=aware(self.clock()).isoformat()))
+            return deepcopy(row)
+
+    def observe_step_profit(self,binding,identity,*,bid,quote_at,increment=None):
+        """Persist the ratchet and exit latch before any close request is made."""
+        from real_step_profit import advance,TARGET
+        changed=False
+        with self._document(write=True,should_save=lambda:changed) as doc:
+            row=self._row(doc,binding,identity)
+            if (row['instruction']!='BUY_TO_OPEN' or (row.get('exit_plan') or {}).get('target')!=TARGET
+                    or row['state'] not in TERMINAL or not row['fills']):
+                raise RealOrderBlocked('STEP_POSITION_NOT_FINAL')
+            if row.get('exit_trigger'):return deepcopy(row)
+            quantity=sum(f['quantity'] for f in row['fills'].values())
+            cost=sum(decimal(f['price'])*f['quantity'] for f in row['fills'].values())/quantity
+            state,reason=advance(row.get('step_profit'),cost=cost,bid=bid,quote_at=quote_at,increment=increment)
+            changed=state!=row.get('step_profit')
+            if changed:
+                prior=(row.get('step_profit') or {}).get('floor_pct',0)
+                row['step_profit']=state
+                if reason:row['exit_trigger']=reason
+                if reason or state['floor_pct']!=prior:
+                    doc['events'].append(dict(request=identity,step_floor_pct=state['floor_pct'],
+                        exit_trigger=reason,at=aware(self.clock()).isoformat()))
             return deepcopy(row)
 
     def begin_submit(self,binding,identity):
@@ -204,6 +256,10 @@ class RealOrderLedger:
             if aware(self.clock())>=datetime.fromisoformat(row['expires_at']):raise RealOrderBlocked('REQUEST_EXPIRED')
             if row['instruction']=='BUY_TO_OPEN' and any(r['account']==binding and r['state'] in UNCERTAIN for r in doc['requests'].values()):
                 raise RealOrderBlocked('ACCOUNT_HAS_UNCERTAIN_ORDER')
+            if row.get('entry_retry_of'):
+                from real_entry_requote import parent_matches
+                if not parent_matches(self._row(doc,binding,row['entry_retry_of']),row,self.clock()):
+                    raise RealOrderBlocked('ENTRY_REQUOTE_PARENT_INVALID')
             self._event(doc,row,'SUBMITTING');return deepcopy(row)
 
     def abandon_prepared(self,binding,identity):
@@ -286,15 +342,46 @@ class RealOrderLedger:
 
     def flag_external_close(self,binding,parent_id,broker_ids):
         """Durable hold precedes cancellation/import; a restart cannot resell."""
-        if not broker_ids or any(not re.fullmatch('[1-9][0-9]{0,18}',str(v)) for v in broker_ids):
+        if not broker_ids:raise RealOrderBlocked('MANUAL_CLOSE_ID_REQUIRED')
+        return self.attribute_external_closes(binding,parent_id,broker_ids)
+
+    def attribute_external_closes(self,binding,parent_id,broker_ids):
+        """Check exact local IDs atomically before treating a broker order as manual.
+
+        An ACK may have arrived while the caller waited for the account GET.
+        Never infer ownership from matching prices, quantities or timestamps.
+        An unidentified in-flight app order retains a safety hold, but is not
+        permission to cancel known app orders or to announce a manual sale.
+        """
+        if any(not re.fullmatch('[1-9][0-9]{0,18}',str(v)) for v in broker_ids):
             raise RealOrderBlocked('MANUAL_CLOSE_ID_REQUIRED')
-        with self._document(write=True) as doc:
+        changed=False
+        with self._document(write=True,should_save=lambda:changed) as doc:
             parent=self._row(doc,binding,parent_id)
             if parent['instruction']!='BUY_TO_OPEN' or not parent['fills']:
                 raise RealOrderBlocked('MANUAL_CLOSE_PARENT_INVALID')
-            parent['external_close_hold']=True
-            parent['external_close_ids']=sorted(set(parent.get('external_close_ids',()))|set(map(str,broker_ids)))
-            doc['events'].append(dict(request=parent_id,external_close_hold=True,at=aware(self.clock()).isoformat()))
+            before=deepcopy(parent)
+            rows=[r for r in doc['requests'].values() if r['account']==binding]
+            known={str(r['broker_id']) for r in rows if r.get('broker_id')}
+            detected=set(parent.get('external_close_ids',()))
+            resolved=set(parent.get('external_close_resolved',()))
+            proven_app=(detected-resolved)&known
+            resolved|=proven_app
+            detected|=set(map(str,broker_ids))-known-resolved
+            pending=detected-resolved
+            if detected or parent.get('external_close_hold'):
+                parent['external_close_ids']=sorted(detected)
+                parent['external_close_resolved']=sorted(resolved)
+                parent['external_close_hold']=bool(pending)
+            changed=parent!=before
+            if changed:
+                event=dict(request=parent_id,external_close_hold=bool(pending),at=aware(self.clock()).isoformat())
+                if proven_app:event['app_order_ids_excluded']=sorted(proven_app)
+                doc['events'].append(event)
+            ambiguous=any(r['contract']==parent['contract'] and not r.get('broker_id') and
+                r['state'] in ('SUBMITTING','UNCERTAIN','RECONCILIATION_REQUIRED') for r in rows)
+            return dict(parent=deepcopy(parent),broker_ids=sorted(pending),
+                pending_app_identity=ambiguous,known_broker_ids=sorted(known))
 
     def resolve_external_close(self,binding,parent_id,broker_ids):
         with self._document(write=True) as doc:
@@ -450,17 +537,20 @@ class RealOrderCoordinator:
         self.receipts=receipts
         self._pending_results={}
         self.submission_observer=None
+        self.entry_metrics=None
 
     def _wake_observer(self):
         if callable(self.submission_observer):
             try:self.submission_observer()
             except Exception:pass
 
-    def recover_receipts(self,binding):
+    def recover_receipts(self,binding,*,rows=None):
         from real_submission_receipts import fingerprint
         receipts=self.receipts.read(binding) if self.receipts is not None else []
         receipts+=list(self._pending_results.values())
-        rows={r['id']:r for r in self.ledger.requests(binding)}
+        if not receipts:return False
+        rows={r['id']:r for r in (self.ledger.requests(binding) if rows is None else rows)}
+        changed=False
         for receipt in receipts:
             if receipt['account']!=binding:continue
             row=rows.get(receipt['request'])
@@ -472,12 +562,18 @@ class RealOrderCoordinator:
                 # UNCERTAIN is not permission to POST again. Rebind only an
                 # authentic, locally persisted exact-ID receipt, then normal GET.
                 self.ledger.recover_submission_receipt(binding,row['id'],receipt['broker_id'])
+                changed=True
             self._pending_results.pop(row['id'],None)
+        return changed
 
     def submit(self,binding,identity):
         from schwab_order_gateway import OrderNotDispatched
-        if self.grant(binding,identity,'SUBMIT') is not True:raise RealOrderBlocked('LIVE_SUBMISSION_NOT_AUTHORIZED')
-        row=self.ledger.begin_submit(binding,identity)
+        # Identity is available before the durable row, then the original
+        # intent joins grant/claim/transport timings in the private status.
+        with phase(self.entry_metrics,identity,'submission_grant'):
+            if self.grant(binding,identity,'SUBMIT') is not True:raise RealOrderBlocked('LIVE_SUBMISSION_NOT_AUTHORIZED')
+        with phase(self.entry_metrics,identity,'journal_claim'):
+            row=self.ledger.begin_submit(binding,identity)
         try:broker_id=self.gateway.submit(row)
         except OrderNotDispatched as error:return self.ledger.submission_not_attempted(binding,identity,error.code)
         except Exception:broker_id=None

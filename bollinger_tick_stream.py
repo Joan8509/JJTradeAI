@@ -54,11 +54,16 @@ def record_ingest_revision(database):
             'reference_scope_fence_revision': 'scoped_pending_references_v1',
             'strategy_version': STRATEGY_VERSION,
             'breakout_clock_revision': 1,
+            'delayed_evidence_revision': 2,
+            'candle_audit_revision': 1,
+            'bar_storage_busy_retry_revision': 1,
             'market_wakeup_revision':1,
             'breakout_window_seconds':30,
             'breakout_clock_sha256':hashlib.sha256(Path(__file__).with_name('bollinger_breakout_clock.py').read_bytes()).hexdigest(),
             'source_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             'minimum_band_expansion_pct': MINIMUM_BAND_EXPANSION_PCT,
+            'reference_recovery_revision': 2,
+            'reference_recovery_sha256': hashlib.sha256(Path(__file__).with_name('bollinger_reference_recovery.py').read_bytes()).hexdigest(),
             'expansion_source_sha256': hashlib.sha256(Path(__file__).with_name('bollinger_expansion.py').read_bytes()).hexdigest(),
             'detector_source_sha256': hashlib.sha256(Path(__file__).with_name('bollinger_phone_worker.py').read_bytes()).hexdigest(),
             'sqlite_version': sqlite3.sqlite_version}), encoding='utf-8')
@@ -79,7 +84,11 @@ def ingest_timing_snapshot(worker):
         last_trade_queue_seconds=worker.last_trade_queue_seconds,
         bar_storage_revision='ordered_async_bar_storage_v1',
         persistence_depth=worker.persistence.qsize(),
+        candle_audit_failures=getattr(worker.publisher.repository,'candle_audit_failures',0),
         persistence_stage=worker.persistence_stage[0],
+        persistence_busy_retries=getattr(worker,'persistence_busy_retries',0),
+        persistence_busy_seconds=(max(0.,time.monotonic()-worker.persistence_busy_since)
+            if getattr(worker,'persistence_busy_since',None) is not None else 0.),
         persistence_stage_seconds=max(0.,time.monotonic()-worker.persistence_stage[1]))
 
 
@@ -123,6 +132,8 @@ class TickRepository:
         from sqlite_runtime_guard import require_safe_wal_runtime
         require_safe_wal_runtime(database)
         self.database = str(database)
+        self.reference_scope=active_reference_scope()
+        self.candle_audit_failures=0
         with self.connect() as db:
             db.executescript('''
                 CREATE TABLE IF NOT EXISTS bollinger_tick_latest (
@@ -142,6 +153,8 @@ class TickRepository:
                     candle TEXT NOT NULL, side TEXT NOT NULL, first_at TEXT NOT NULL,
                     PRIMARY KEY(feed,scope,symbol,candle,side));
             ''')
+            from bollinger_candle_audit import initialize
+            initialize(db)
             db.execute('CREATE TABLE IF NOT EXISTS bollinger_full_strategy_clock ('
                 'feed TEXT NOT NULL,scope TEXT NOT NULL,symbol TEXT NOT NULL,'
                 'candle TEXT NOT NULL,side TEXT NOT NULL,first_at TEXT NOT NULL,'
@@ -178,6 +191,15 @@ class TickRepository:
                            for symbol, p in snapshots.items()])
             db.executemany('INSERT INTO bollinger_tick_audit '
                           '(received_at,symbol,source_timestamp,reason,message_json) VALUES(?,?,?,?,?)', audit)
+            from bollinger_candle_audit import persist
+            db.execute('SAVEPOINT candle_diagnostics')
+            try:
+                persist(db,audit,feed=feed,scope=self.reference_scope,version=STRATEGY_VERSION)
+                db.execute('RELEASE candle_diagnostics')
+            except sqlite3.Error:
+                # Optional evidence must never roll back a valid signal/clock.
+                db.execute('ROLLBACK TO candle_diagnostics');db.execute('RELEASE candle_diagnostics')
+                self.candle_audit_failures+=1
             clocks=[]
             for symbol,p in snapshots.items():
                 for side,first in p.get('breakout_firsts',{}).items():
@@ -231,6 +253,53 @@ class TickGeometry:
     def status(self, state, now):
         self.connected_at = now if state == 'CONECTADO' else None
         self.states.clear()
+
+    @staticmethod
+    def _shape(state,price):
+        prior=state['history'];opening=state['opening']
+        pu,pl=bands_at_open(prior[:-1],prior[-1])
+        upper,lower=bands_at_open(prior[1:],price)
+        initial_upper,initial_lower=bands_at_open(prior[1:],opening)
+        mid=(sum(prior[1:])+price)/20;previous_mid=sum(prior)/20
+        side=detect_values(prior[-1],pu,pl,previous_mid,price,upper,lower,mid,
+            opening=opening,opening_upper=initial_upper,opening_lower=initial_lower)
+        return dict(upper=upper,lower=lower,previous_upper=pu,previous_lower=pl,
+            mid=mid,previous_mid=previous_mid,opening_upper=upper,opening_lower=lower,
+            initial_opening_upper=initial_upper,initial_opening_lower=initial_lower,
+            opening_reference='PREVIOUS_INITIAL_AND_CURRENT_BANDS',opening=opening,price=price,side=side)
+
+    def _remember_delayed(self,message,stamp,received,now,references_pending):
+        """Retain observed clocks, never trade on an old price or invent an open.
+
+        A delayed tick after a proven opening is not a lost opening. Only an
+        uninterrupted, ordered candle with already-known references can retain
+        its evidence. Unknown openings/reconnects keep the existing fence.
+        """
+        symbol=message['S'];state=self.states.get(symbol)
+        if (self.connected_at is None or state is None or references_pending
+                or state.get('quarantined') or state.get('opening') is None or state.get('history') is None
+                or 'breakout_firsts' not in state or 'strategy_firsts' not in state
+                or self.connected_at>state['candle'] or stamp<self.connected_at
+                or not state['candle']<=stamp<state['candle']+timedelta(minutes=15)
+                or (symbol,state['candle']) in self.missed_openings
+                or state.get('last') is None or stamp<state['last'] or not stamp<=received<=now):
+            return None
+        identity=(symbol,message.get('x'),str(message['i']),stamp.date())
+        if identity in self.seen:return None
+        geometry=self._shape(state,float(message['p']))
+        crossing=observe_breakout(state['breakout_firsts'],geometry['price'],geometry['upper'],geometry['lower'],stamp)
+        complete=None
+        if geometry['side'] and crossing is not None:
+            complete=observe_breakout(state['strategy_firsts'],geometry['price'],geometry['upper'],geometry['lower'],stamp)
+        geometry.update(candidate_side=geometry['side'],side=None,breakout_clock=crossing,strategy_clock=complete)
+        self.seen[identity]=True
+        if len(self.seen)>10000:self.seen.popitem(last=False)
+        state['last']=stamp
+        return dict(symbol=symbol,provider='ALPACA',feed=self.feed,source_kind='TRADE',
+            source_timestamp=stamp.isoformat(),received_at=received.isoformat(),checked_at=now.isoformat(),
+            opening=state['opening'],version=STRATEGY_VERSION,reference_scope=self.reference_scope,
+            candle=state['candle'].isoformat(),breakout_firsts=dict(state['breakout_firsts']),
+            strategy_firsts=dict(state['strategy_firsts']),signal=None,reason='STALE_EVIDENCE_ONLY',geometry=geometry)
 
     def _history(self, symbol, candle, now):
         # Only the last close of each required official period contributes to
@@ -291,15 +360,20 @@ class TickGeometry:
             stamp = datetime.fromisoformat(message['t'].replace('Z', '+00:00')).astimezone(UTC)
             if not eligible_trade(message):
                 return None, 'EXCLUDED_CONDITION'
-            if now-stamp > MAX_TRADE_AGE:
+            delayed=now-stamp > MAX_TRADE_AGE
+            local=stamp.astimezone(NY)
+            source_candle=local.replace(minute=(local.minute//15)*15,second=0,microsecond=0).astimezone(UTC)
+            retain_delayed=(delayed and self.connected_at is not None
+                and self.connected_at<=source_candle and stamp<=received<=now)
+            if delayed and not retain_delayed:
                 local=stamp.astimezone(NY)
                 uncertain=local.replace(minute=(local.minute//15)*15,second=0,microsecond=0).astimezone(UTC)
                 self.missed_openings.add((symbol,uncertain))
                 if len(self.missed_openings)>2048:
                     self.missed_openings={(symbol,uncertain)}
-            if self.connected_at is None or not timedelta(0) <= now-stamp <= MAX_TRADE_AGE:
+            if self.connected_at is None or (not retain_delayed and not timedelta(0) <= now-stamp <= MAX_TRADE_AGE):
                 return None, 'DISCONNECTED_OR_STALE'
-            if not timedelta(0) <= received-stamp <= MAX_TRADE_AGE:
+            if not retain_delayed and not timedelta(0) <= received-stamp <= MAX_TRADE_AGE:
                 return None, 'STALE_AT_RECEIPT'
             if stamp.astimezone(NY).date() != self.session_key:
                 self.session_key = stamp.astimezone(NY).date()
@@ -335,6 +409,15 @@ class TickGeometry:
             if state['last'] is not None and stamp < state['last']:
                 return None, 'OUT_OF_ORDER'
             state['last'] = stamp
+            # Retain before SQLite work as well: a busy reference/clock read
+            # must not erase this observed point from the causal price path.
+            price=float(message['p'])
+            if references_pending or state['history'] is None or state['opening'] is None or 'breakout_firsts' not in state:
+                pending=state.setdefault('pending_evidence',[])
+                if len(pending)<4096:pending.append((stamp,price))
+                else:
+                    self.missed_openings.add((symbol,candle))
+                    pending.clear()
             if not references_pending and state['history'] is None and now >= state['retry_at']:
                 state['history'] = self._history(symbol, candle, now)
                 state['retry_at'] = now+timedelta(seconds=1)
@@ -372,20 +455,19 @@ class TickGeometry:
             elif state['opening'] is None or state['history'] is None:
                 reason = 'WAITING_FOR_OPEN_OR_HISTORY'
             else:
-                prior = state['history']
-                prev_upper, prev_lower = bands_at_open(prior[:-1], prior[-1])
-                upper, lower = bands_at_open(prior[1:], price)
-                initial_upper, initial_lower = bands_at_open(prior[1:], state['opening'])
-                side = detect_values(prior[-1], prev_upper, prev_lower, sum(prior)/20,
-                    price, upper, lower, (sum(prior[1:])+price)/20,
-                    opening=state['opening'], opening_upper=initial_upper, opening_lower=initial_lower)
-                geometry = {'upper': upper, 'lower': lower,
-                    'previous_upper': prev_upper, 'previous_lower': prev_lower,
-                    'mid': (sum(prior[1:])+price)/20, 'previous_mid': sum(prior)/20,
-                    'opening_upper': upper, 'opening_lower': lower,
-                    'initial_opening_upper': initial_upper, 'initial_opening_lower': initial_lower,
-                    'opening_reference': 'PREVIOUS_INITIAL_AND_CURRENT_BANDS',
-                    'opening': state['opening'], 'price': price, 'side': side}
+                # Replay only observations actually received in this continuous,
+                # ordered stream. Source times, never replay time, own the clock.
+                # Missing references are a storage wait, not a lost opening.
+                for pending_stamp,pending_price in state.pop('pending_evidence',[]):
+                    prior_shape=self._shape(state,pending_price)
+                    allow=self.connected_at<=candle and (symbol,candle) not in self.missed_openings
+                    crossing=observe_breakout(state['breakout_firsts'],pending_price,prior_shape['upper'],prior_shape['lower'],pending_stamp,allow_new=allow)
+                    if prior_shape['side'] and crossing is not None:
+                        observe_breakout(state['strategy_firsts'],pending_price,prior_shape['upper'],prior_shape['lower'],pending_stamp,allow_new=allow)
+                geometry=self._shape(state,price)
+                upper,lower=geometry['upper'],geometry['lower']
+                prev_upper,prev_lower=geometry['previous_upper'],geometry['previous_lower']
+                side=geometry['side']
                 crossing = observe_breakout(state['breakout_firsts'],price,upper,lower,stamp,
                     allow_new=self.connected_at<=candle and (symbol,candle) not in self.missed_openings)
                 geometry['breakout_clock'] = crossing
@@ -412,7 +494,10 @@ class TickGeometry:
             # Never publish an EXIT that became stale during that work.
             checked = self.now()
             if not timedelta(0) <= checked-stamp <= MAX_TRADE_AGE:
-                return None, 'DISCONNECTED_OR_STALE'
+                signal=None
+                if geometry is not None:
+                    geometry['candidate_side']=geometry.get('side');geometry['side']=None
+                reason='STALE_EVIDENCE_ONLY'
             return {'symbol': symbol, 'provider': 'ALPACA', 'feed': self.feed,
                     'source_kind': 'TRADE', 'source_timestamp': stamp.isoformat(),
                     'received_at': received.isoformat(), 'checked_at': checked.isoformat(),
@@ -544,6 +629,7 @@ class RealtimeBollingerWorker:
         self.persistence=Queue(maxsize=2048)
         self.pending_bars={};self.bar_sequence=0
         self.persistence_stage=('IDLE',time.monotonic())
+        self.persistence_busy_retries=0;self.persistence_busy_since=None
         self.finished, self.failed = Event(), Event()
         self.publisher=TickPublisher(self.repository,feed,self.symbols,self.failed)
         self.state = 'DESCONECTADO'
@@ -551,6 +637,8 @@ class RealtimeBollingerWorker:
         self.active_stage = ('IDLE', time.monotonic())
         self.max_stage_seconds = {}
         self.last_trade_queue_seconds = None
+        self.reference_recovery_request=None
+        self.reference_recovery_request_errors=0
         self.threads = [Thread(target=self._run, name='bollinger-trades', daemon=True),
                         Thread(target=self._analyze, name='bar-analysis', daemon=True),
                         Thread(target=self._timings, name='ingest-timings', daemon=True),
@@ -596,13 +684,27 @@ class RealtimeBollingerWorker:
             try:
                 if self.failed.is_set():continue
                 self.persistence_stage=('BAR_PERSIST',time.monotonic())
-                self.geometry.store.upsert_bars([b for _,b,_,_ in bars],provider='ALPACA',feed=self.feed)
-                if not self.finished.is_set():self.offer('bars_committed',bars)
+                committed=False
+                while not self.finished.is_set() and not self.failed.is_set():
+                    try:
+                        self.geometry.store.upsert_bars([b for _,b,_,_ in bars],provider='ALPACA',feed=self.feed)
+                        committed=True;break
+                    except sqlite3.OperationalError as error:
+                        if not sqlite_busy(error):raise
+                        # The failed transaction rolls back. Retry only this
+                        # idempotent bar batch on its existing background thread.
+                        # Pending references stay fenced until the real commit.
+                        self.persistence_busy_retries+=1
+                        if self.persistence_busy_since is None:self.persistence_busy_since=time.monotonic()
+                        self.persistence_stage=('BAR_PERSIST_RETRY',self.persistence_busy_since)
+                        self.finished.wait(.1)
+                if committed and not self.finished.is_set():self.offer('bars_committed',bars)
             except Exception as error:
                 self.last_error='BAR_STORAGE_FAILED';self.failed.set()
                 record_ingest_failure(self.repository.database,self.last_error,error)
             finally:
                 self.persistence_stage=('IDLE',time.monotonic())
+                self.persistence_busy_since=None
                 self.persistence.task_done()
 
     def _timings(self):
@@ -721,6 +823,13 @@ class RealtimeBollingerWorker:
                     snapshot, reason = self.geometry.observe(payload, received,
                         references_pending=self._references_pending(payload))
                     symbol = str(payload.get('S', '')).upper()
+                    state=self.geometry.states.get(symbol)
+                    if (self.reference_recovery_request is not None and state
+                        and reason in ('WAITING_FOR_OPEN_OR_HISTORY','WAITING_FOR_BREAKOUT_CLOCK','STALE_EVIDENCE_ONLY')
+                        and (state['history'] is None or state['opening'] is None)
+                        and not self._references_pending(payload)):
+                        try:self.reference_recovery_request(symbol,include_opening=state['opening'] is None)
+                        except Exception:self.reference_recovery_request_errors+=1
                     if snapshot:
                         snapshots[symbol] = snapshot
                         signal = snapshot.get('signal')
@@ -728,6 +837,7 @@ class RealtimeBollingerWorker:
                         if identity != patterns.get(symbol):
                             urgent = True
                         patterns[symbol] = identity
+                        if reason=='STALE_EVIDENCE_ONLY':urgent=True
                     elif payload.get('T') in ('c', 'x'):
                         snapshots[symbol] = {'symbol': symbol, 'provider': 'ALPACA', 'feed': self.feed,
                             'source_kind': 'TRADE', 'source_timestamp': received.isoformat(),
@@ -738,7 +848,9 @@ class RealtimeBollingerWorker:
                     evidence['_jjtrade'] = {'processing_started_at': processing_started.isoformat(),
                         'processed_at': datetime.now(UTC).isoformat(),
                         'connected': self.geometry.connected_at is not None,
-                        'geometry': snapshot.get('geometry') if snapshot else None}
+                        'geometry': snapshot.get('geometry') if snapshot else None,
+                        'connected_at': self.geometry.connected_at.isoformat() if self.geometry.connected_at else None,
+                        'opening_uncertain': (symbol,self.geometry.states.get(symbol,{}).get('candle')) in self.geometry.missed_openings}
                     audit.append((received.isoformat(), symbol, payload.get('t'), reason, json.dumps(evidence)))
                 if len(audit)+self.publisher.pending() > MAX_PENDING_AUDIT:
                     raise BufferError('Pending trade audit limit exceeded')
@@ -778,6 +890,7 @@ class RealtimeBollingerStream:
     def run(self, symbols, on_bar, *, on_error=None, on_status=None):
         from bollinger_reference_recovery import ReferenceRecovery
         recovery=ReferenceRecovery(self.stream.config,self.worker.geometry.store,symbols)
+        self.worker.reference_recovery_request=recovery.request
         def status(state):
             self.worker.status(state)
             if on_status:
@@ -793,6 +906,7 @@ class RealtimeBollingerStream:
             self.stream.run(symbols, lambda bar: self.worker.bar(bar, on_bar),
                             on_error=error, on_status=status)
         finally:
+            self.worker.reference_recovery_request=None
             recovery.close()
             if not self.worker.failed.is_set():
                 status('DESCONECTADO')

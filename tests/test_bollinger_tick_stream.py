@@ -181,12 +181,13 @@ class TickGeometryTests(unittest.TestCase):
         self.assertEqual(reason,'STRATEGY_CLOCK_UNAVAILABLE')
         self.assertIsNone(snapshot['signal'])
 
-    def test_missed_or_earlier_out_of_order_opening_waits_for_official_bar(self):
+    def test_delayed_open_is_evidence_but_earlier_out_of_order_open_remains_fenced(self):
         self.now=CANDLE+timedelta(seconds=5)
-        self.assertIsNone(self.geometry.observe(trade(100.,CANDLE,1),self.now)[0])
+        delayed,reason=self.geometry.observe(trade(100.,CANDLE,1),self.now)
+        self.assertIsNone(delayed['signal']);self.assertEqual(reason,'STALE_EVIDENCE_ONLY')
         snapshot,reason=self.observe(104.,6,2)
-        self.assertIsNone(snapshot['opening'])
-        self.assertEqual(reason,'WAITING_FOR_OPEN_OR_HISTORY')
+        self.assertEqual(snapshot['opening'],100.)
+        self.assertEqual(reason,'EXIT')
         self.geometry.status('CONECTADO',CANDLE-timedelta(seconds=1))
         self.geometry.missed_openings.clear()
         self.observe(100.,7,3)

@@ -1,7 +1,9 @@
 """Bounded thread/process serialization for REAL-only encrypted state files."""
 from contextlib import contextmanager
 from threading import Lock,RLock
-import time
+from copy import deepcopy
+from collections import OrderedDict
+import time,json,os
 
 from schwab_connection import EncryptedSchwabStore,SchwabError
 
@@ -38,6 +40,11 @@ def _process_sid():
 
 _registry_lock=Lock()
 _locks={}
+_decoded_lock=Lock()
+_decoded_publications=OrderedDict()
+CURRENT_PUBLICATION_REVISION=1
+LOCK_WAIT_SECONDS=2.
+BOUNDED_MUTEX_REVISION=1
 
 
 def load_display_document(store):
@@ -81,6 +88,34 @@ def _byte_lock(path):
 
 
 class RealEncryptedStore(EncryptedSchwabStore):
+    # Only explicitly opted-in execution documents. OAuth/credential stores
+    # always keep their original load path. No timestamp or TTL grants reuse.
+    reuse_identical_publication=False
+
+    def load(self):
+        if not self.reuse_identical_publication:return super().load()
+        sid=self._owner()  # Validate the CURRENT process identity on every read.
+        ciphertext=self.path.read_bytes()  # A fresh complete atomic publication.
+        key=os.path.normcase(os.path.abspath(self.path))
+        if _decoded_lock.acquire(blocking=False):
+            try:
+                prior=_decoded_publications.get(key)
+                if prior is not None and prior[0]==sid and prior[1]==ciphertext:
+                    _decoded_publications.move_to_end(key)
+                    return deepcopy(prior[2])
+            finally:_decoded_lock.release()
+        from telegram_alerts import _protect
+        document=json.loads(_protect(ciphertext,decrypt=True).decode())
+        if document.get('owner_sid')!=sid or document.get('format')!=1:
+            raise SchwabError('VAULT_IDENTITY_MISMATCH')
+        if _decoded_lock.acquire(blocking=False):
+            try:
+                _decoded_publications[key]=(sid,ciphertext,deepcopy(document))
+                _decoded_publications.move_to_end(key)
+                while len(_decoded_publications)>8:_decoded_publications.popitem(last=False)
+            finally:_decoded_lock.release()
+        return document
+
     def _replace_file(self,temporary):
         # Windows readers/antivirus can briefly deny replacement of a closed
         # encrypted file. Retry only the atomic publication, under our existing
@@ -107,8 +142,10 @@ class RealEncryptedStore(EncryptedSchwabStore):
         with _registry_lock:mutex=_locks.setdefault(key,RLock())
         # Separate owners/readers can briefly hold the Windows byte lock. Retry
         # acquisition only, never the body of a committed write or HTTP action.
-        with mutex:
-            deadline=time.monotonic()+2
+        deadline=time.monotonic()+LOCK_WAIT_SECONDS
+        if not mutex.acquire(timeout=LOCK_WAIT_SECONDS):
+            raise SchwabError('LIVE_STORAGE_LOCK_UNAVAILABLE')
+        try:
             while True:
                 manager=_byte_lock(self.path)
                 try:manager.__enter__();break
@@ -117,3 +154,4 @@ class RealEncryptedStore(EncryptedSchwabStore):
                     time.sleep(.01)
             try:yield
             finally:manager.__exit__(None,None,None)
+        finally:mutex.release()

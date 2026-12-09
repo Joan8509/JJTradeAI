@@ -1,5 +1,252 @@
 # Reglas estables de JJTrade AI
 
+08Dic2026: diario/recibos/avisos pueden reutilizar decodificacion SOLOtrasleer
+ciphertext actual completo ySIDactual iguales byteporbyte, sinTTL/mtime/fallback.
+Copias aisladas; OAuth/credenciales excluidos. Claims/locks/dosguardas frescas y
+fsync cifrado siguen vigentes; espera RLock+byte-lock comparte presupuesto2s,
+nunca reejecutar cuerpo oHTTP. Observer comparte snapshotdelciclo conrecibos,
+actualizacadafila reconciliada ydespierta Events trasfillDURABLE, antesdeotroGET.
+ACKsinfill no es compra; las mutaciones posteriores conservan controles atomicos.
+Fases auxiliares get/reconcile/journal/exit y maximos por escritor existente,
+nuevoaviso de revision conserva codigo/tiposeguro sin cuerpo de excepciones.
+No cambiar entradaBBV/ventanas/fondos/contratos/STEP5/10+/STOP20 oSIM; detalle
+REAL_MONITOR_CONFIRMATION_FAST.md, pruebas/carga soloCURRENT/diario.
+
+07Dic2026: preflight de venta propia solo durante llamada activa exacta, sin
+lectura redundante del diario. Reserva/claim durable y DOSguardas actuales antes
+y despuesOAuth se mantienen. Recuperacion inmediata UNICA siEXPIRED prueba
+ORDER_HTTP_NOT_ATTEMPTED/ORDER_REQUEST_NOT_CURRENT, sinbroker_id/fills, con prueba
+durable releida, padre/cantidad/holds/sesion yquote estrictamente posterior.
+No ampliar frescura(3sSTEP10), reutilizarprecio viejo, duplicar envio incierto,
+eludirrechazos o cambiarstop20/escalones/entradas/SIM. Segundo fallo conserva
+backoff1s entreciclos. Fases de transporte de ventas se archivan en escritor
+existente, sinI/Oextra ni permiso de telemetria. Marca worker
+exit_dispatch_recovery_revision1; detalleREAL_EXIT_DISPATCH_RECOVERY.md.
+Pruebas/carga efectiva soloCURRENT ydiario, no inferirlas de esta regla.
+
+04Dic2026, medicion integral REAL: archivo privado asincrono de fases/intentos
+desde copias ya tomadas por el hilo de estado, con tiempos originales y claves
+de solicitud/senal. NoSQL/archivo/HTTP nuevos en compra o salida, ni permiso
+desde telemetria. Huecos se mantienen explicitos yno se convierten en cero;
+fill de broker/precision yHTTP distintos. created_at/SUBMITTING no son inicio
+HTTP. Conserva contratos/guardas/estrategia/salidas. Detalle
+REAL_ENTRY_TIMING_ARCHIVE.md; carga/pruebas efectivas soloCURRENT/diario.
+
+03Dic2026, diagnosticos de descartes REAL se entregan a un unico rol auxiliar
+acotado, con respuesta y timestamps originales, sin llamadas nuevas a mercado,
+cuenta, senales o broker. No preceden la segunda fecha o siguiente compania.
+Contencion/cola llena pueden omitir explicaciones, nunca cambiar el descarte o
+autorizar una compra. Primer fallo conserva su informe original una vez
+asociado; resultado puede llegar en un heartbeat posterior. Contadores de
+evidencia no deben esperar mutex informativos para publicar quotes de entrada
+o posicion. Mantiene seleccion/fondos/preview/guardas, estrategia y salidas.
+Detalle REAL_ENTRY_DEFERRED_DIAGNOSTICS.md; pruebas y carga solo CURRENT/diario.
+
+03Dic2026, usuario confirma piso temprano5% en Ganancia escalonada REAL STEP10.
+Revision2: Bid al menos un tick valido por encima del umbral5 redondeado hacia
+arriba arma piso5; sin incremento conocido exige superar5exacto. Primer toque
+no arma/vende. Retroceso posterior a<=piso solicita salida alBid actual. La
+rejilla puede elevar porcentaje efectivo en primas pequenas;5esbruto antescostes.
+Conserva FALLBACK10 al cruce sin extension aunque piso5 estuviera armado, y
+escalones10/20/30 sin bajar pisos guardados. Stop20 prioritario, fuentes3s,
+persistencia/conciliacion/cierre manual/primera compania sin cambios. UI exige
+step_profit_revision2 y explica5. No cambia entradas, fijos oSIM; noHTTP ni
+esperas nuevas en compra. Pruebas/carga soloCURRENT/diario; detalleREAL_STEP_PROFIT.
+
+02Dic2026, preflight activo de compra: solo la llamada enter() en curso del
+mismo proceso puede comprobar su borrador sin otra lectura previa del diario.
+Claim durable y DOSguardas con lecturas nuevas antes/despuesOAuth se conservan;
+ningun permiso se reutiliza tras espera, reinicio o llamada terminada. No omite
+readiness/senal/preview ni cambia grant de venta/cancelacion. Diagnosticos de
+preparacion/watch no esperan mutex informativos; muestras pueden omitirse y
+no son permisos. Observacion confirmada terminal/fill despierta cola, sin
+autorizar otra compra. Recuperacion unica revision2 acepta CANCELED confirmado
+sin fills o EXPIRED local SINbroker_id con prueba durable exacta de noHTTP;
+conserva misma senal/contrato/cantidad y30s originales, cotizacion/preview/fondos
+nuevos. PREPARED debe abandonarse primero. Incertidumbre/error generico no
+acreditan prueba; ningun tercer intento. Sustituye exclusion previa de todos
+los EXPIRED solo para los no enviados probados. No
+cambia cancelacion local10s, precios, contratos, estrategia ni salidas. Detalle
+REAL_ENTRY_ACTIVE_PREFLIGHT.md; pruebas/carga efectiva solo CURRENT/diario.
+
+02Dic2026, nueva indicacion del usuario: compras automaticas REAL exigen
+separacion minima del precio respecto a la banda salvo las primeras DOS velas
+oficiales,09:30 y09:45ET. Se elige provisionalmente0.75% del ancho ACTUAL entre
+bandas desde vela10:00. Formula superior100*(precio-superior)/(superior-inferior),
+inferior100*(inferior-precio)/(superior-inferior); minimo inclusivo y simetrico.
+No es%de accion/opcion ni aumento del minimo3%de expansion de cada banda.
+Exencion por vela oficial, no por hora de ejecucion ni primera senal recibida.
+La estrategia BASE completa, apertura dentro y volatilidad siguen obligatorias.
+Cada lectura autoritativa REAL valida condicion, incluida tras preview y en
+guardas antes/despuesOAuth. SinHTTP/timer adicional, cierre de vela o renovar30s.
+Solo admision automatica; avisos base, SIM/manual generico y salidas sin cambio.
+Estado privado publica revision/minimo/exencion y decision por compania; causa
+de espera legible.0.75 es decision provisional tras comparacion de seleccion y
+demora, no umbral de beneficio demostrado. Codigo real_entry_quality.py;
+estudio scripts/study_entry_exposure.py. Pruebas/carga solo CURRENT/diario.
+
+02Dic2026, revision2 de guardas: retenciones externas se comprueban atomicamente
+al reservar compra, eliminando su lectura previa; guardas de transporte conservan
+lecturas nuevas antes y despues de OAuth/esperas. Ventas usan un unico snapshot
+autoritativo por guarda para padre/recuperacion/objetivo. Presupuesto mantiene
+lectura bloqueada del diario sin retener mutex de capital durante I/O y revalida
+cuenta/saldo despues. No omite controles, cachea permisos ni modifica estrategia,
+vigencia, precios, objetivos o stop. Detalle REAL_ENTRY_DISPATCH_LATENCY.md;
+validacion y carga efectivas solo CURRENT_CONTEXT/diario.
+
+02Dic2026: usuario autoriza corregir compra limitada que no ejecuta. HostREAL
+puede vigilar contrato pendiente en hilo auxiliar y solicitar cancelacion si
+Ask actual subio. Una unica recuperacion de la misma senal exige CANCELED por
+broker sin fills, nueva seleccion/preview/fondos, mismo contrato y cantidad,
+rango/5OTM/spread/calendario vigentes y limite30s original sin renovarlo. La
+recuperacion permite una preview adicional del contrato exacto, sin otra fecha.
+Reserva de primera compania se conserva; fill parcial o envio/cancelacion incierto
+impiden recuperar. Nunca MARKET, duplicacion ciega o compra mas alla del rango.
+Guards y diario validan vinculo atomicamente; SIM sin cambio. Detalle:
+REAL_ENTRY_REQUOTE.md; pruebas y carga efectiva solo CURRENT_CONTEXT/registro.
+
+01Dic2026: optimizacion del envio REAL sin cambiar condiciones de estrategia.
+Cada guard de transporte usa una lectura autoritativa para identidad y holds;
+se repite con lectura nueva tras OAuth/espera. El radar copia solo el plan actual,
+conservando historial en disco/lectura completa y claim atomico contra pausas o
+retiradas. Metricas de fases acotadas en memoria, publicadas por heartbeat
+cifrado existente; no son permisos ni anaden I/O o reintentos de orden.
+Guarda los controles actuales de senal, fondos/preview, cantidad, contrato,
+primera entrada y salidas. Detalle REAL_ENTRY_DISPATCH_LATENCY.md; pruebas y
+carga efectiva solo CURRENT_CONTEXT y registro diario.
+Revision2 de metricas01Dic: registro/vinculacion/copia sin esperar a mutex de
+diagnostico; si esta ocupado se omite la muestra. No condiciona el envio ni
+suprime un rechazo real. Bloqueos autoritativos de trading permanecen.
+
+30Nov2026, usuario ratifica MANTENER ITM/primeros cinco OTM. La optimizacion
+de consulta conjunta no amplia contratos ni rangos. Opt-in REAL puede obtener
+las dos fechas ya autorizadas en un unico GET de quotes si caben sus inventarios
+completos en49opciones+subyacente; de otro modo conserva consulta original.
+Calendario completo y fechas realmente cotizadas son evidencias distintas.
+La segunda fecha puede usar esa misma respuesta solo en el mismo intento y
+dentro de1s desde recepcion monotonic, revalidado tras fondos; conserva reloj,
+frescura real, cantidades, fondos, preview y salidas. No restampa cotizaciones
+ni altera defaults SIM. Detalle REAL_ENTRY_CATALOG_RECOVERY.md; cargaCURRENT_CONTEXT.
+
+30Nov2026, autorizacion expresa: REAL prueba primero el vencimiento mas cercano
+permitido por el calendario y corte14ET. Si no hay contrato valido y asequible,
+puede consultar SOLO el siguiente vencimiento listado. Sustituye la restriccion
+previa de permanecer exclusivamente en la primera fecha en este caso. Una fecha
+posterior no desplaza un contrato valido/asequible de la primaria. Maximo dos
+fechas y dos previews en total, sin inventar fechas ni renovar la senal30s.
+Revalida senal antes de la segunda consulta y contrato exacto al final. Solo
+descarte de seleccion/fondos habilita continuar: avisos/rechazos del broker,
+transporte incierto o autorizacion ausente no se eluden. Mantiene ITM/5OTM,
+rango, spread, frescura, fondos/costes y salidas. SIM conserva regla anterior.
+Detalle REAL_ENTRY_CATALOG_RECOVERY.md; carga efectiva solo CURRENT_CONTEXT.
+
+30Nov2026, usuario confirma OTM valido dentro de rango y preferencia por ITM.
+REAL prioriza ITM entre candidatos ya elegibles y asequibles; OTM permitido
+sigue utilizable en el mismo intento si ITM falta/no cumple/no alcanza saldo.
+Mantiene primeros5OTM y cercania dentro de cada grupo. La alternativa mas
+barata tras preview explicitamente rechazado por fondos sigue vigente, max2;
+otros rechazos no se eluden. Sin nuevosHTTP/esperas ni cambiosSIM. Detalle
+REAL_ENTRY_CATALOG_RECOVERY.md; carga efectiva solo CURRENT_CONTEXT.
+
+30Nov2026: recuperacion de catalogo REAL, sin cambiar aptitud de contratos.
+Opt-in REAL reduce reutilizacion de quotes de catalogo5s a<1s; si el inventario
+original contiene strikes ausentes de contratos normalizados, el refresco usa
+cadena completa del vencimiento seleccionado en lugar de un lote incompleto.
+No fabrica identidades, altera escaleraOTM, calendario, limitador/Retry-After,
+fondos, preview o reloj de señal. Diagnostico de descarte con precios/timestamps
+originales por el escritor asincrono existente; no autoriza compras. SIM conserva
+configuracion previa. Detalle REAL_ENTRY_CATALOG_RECOVERY.md; pruebas y carga
+efectiva solo CURRENT_CONTEXT.
+
+26Nov2026, prioridad ratificada por usuario: detectar, operar rapido, salir al
+objetivo elegido o stop20% y continuar avisando. UI/Telegram no deben bloquear
+ejecucion. Conservar impedimentos reales de datos/fondos/cuenta/broker con causa
+y accion claras, sin duplicar envios inciertos ni cambiar estrategia. Resumen:
+EXECUTION_CONTINUITY_PRIORITIES.md. Supervision no publica disponibilidad para
+armar junto con blockers y registra fallos por etapa sin informacion privada.
+Pruebas y carga efectiva solo en CURRENT_CONTEXT; no inferir estabilidad total.
+Tras capturar Win5 en STATUS_PUBLICATION26Nov, se aisla solo el error conocido
+de acceso/comparticion del archivo informativo: no provoca falso fallo general
+ni renueva el documento anterior. Proximo ciclo normal; otros errores/etapas
+conservan revision. No cambia guardas de compra/venta ni monitores.
+
+26Nov2026, informacion del host REAL: saldo y resumen de retenciones para la
+pantalla leen publicaciones atomicas actuales sin esperar al bloqueo del diario
+de ejecucion ni retener el mutex de capital durante I/O. No cachean resultados
+ni autorizan compras; reservas, conciliacion, preview y admision siguen sus
+lecturas/guardas autoritativas. Detalle REAL_DISPLAY_CAPITAL_ISOLATION.md;
+validacion y carga efectiva solo CURRENT_CONTEXT.
+
+25Nov2026, precheck de fondos REAL: el descarte inicial por prima minima puede
+usar solo el techo liquidado vigente sin releer el diario. Es una condicion
+necesaria, nunca permiso de compra. Despues de buscar contratos conserva la
+consulta completa de reservas, fills e incertidumbres, preview exacto y admision
+final. No cambia frescura, fondos autorizados, estrategia, cantidad ni salidas.
+Solo opt-in del host; detalleREAL_FAST_FUNDING_PRECHECK.md y cargaCURRENT_CONTEXT.
+
+25Nov2026, recuperacion de huecos: el detector puede despertar al hilo REST
+existente con una solicitud en memoria ante referencias/apertura ausentes.
+Agrupada y limitada, sin SQL/HTTP en el hilo de precios; Retry-After global
+preservado. Solo ventanas oficiales faltantes del mismo feed/alcance; primera
+apertura solo desde el primer minuto exacto ya completado. Respuesta vacia no
+crea barras. Recuperar historia no autoriza una entrada ni renueva sus relojes.
+DetalleREFERENCE_RECOVERY_WAKEUP.md; pruebas/carga efectiva soloCURRENT_CONTEXT.
+
+25Nov2026, continuidad almacenamiento y disponibilidad: SQLITE_BUSY/LOCKED al
+guardar barras oficiales se reintenta con el mismo lote idempotente en el hilo
+background existente; nunca se reconoce commit ni se levantan referencias antes
+de persistir. Corrupcion/otros errores conservan fallo cerrado; limites de cola
+y evidencia siguen vigentes. No reintentos de ordenes ni HTTP por este mecanismo.
+Disponibilidad REAL incluye salud actual del receptor (estado/feed/heartbeat y
+muestra<=3s), muestreada enbackground: Cuenta/Datos autorizados no prueban feed.
+Esta salud informa disponibilidad; la entrada conserva relectura autoritativa
+fresca y reloj original, sin esperar al monitor de interfaz ni omitir controles.
+Lectorrevision2 reutiliza conexion, nunca resultados ni snapshot entre consultas;
+reintentosSQL conservan solo observacion previa con su caducidad3s original.
+Historico REAL terminal totalmente vendido, sin hijos activos ni retenciones,
+puede descartarse desde el snapshot de la vuelta; posiciones abiertas/parciales
+y cualquier incertidumbre mantienen relecturas/controles de salida originales.
+Detalle COLLECTOR_STORAGE_CONTINUITY.md; carga efectiva soloCURRENT_CONTEXT.
+
+25Nov2026: evidencia diferida revision2 amplia la correccion23Nov. En un stream
+continuo desde antes de abrir la vela, conservar observaciones ordenadas incluso
+si se procesan tarde o esperan referencias/relojes SQLite. Replay acotado4096
+con tiempos originales solo cuando referencias/apertura estan disponibles;
+overflow, reconexion a mitad devela, cuarentena/fuera deorden mantienen veto.
+Un precio viejo nunca publica señal ni autoriza compra;30s no se renuevan.
+No reconstruir precios ausentes ni sustituirlos por OHLC/rangos imaginados.
+Consulta de fondos no debe vetar su propio envio SUBMITTING activo exacto del
+proceso; cualquier otra incertidumbre, reinicio, vencimiento o cambio de identidad
+mantiene el bloqueo. No cambiafondos/preview/SEV25/estrategia/objetivos/STOP.
+Carga efectiva solo en CURRENT_CONTEXT; no asumir éxito de envío por preparación.
+
+24Nov2026: continuidad quotes de posiciones REAL. Catálogos con fallotransitorio
+no deben imponer su cooldown a una posición conocida; retrytransitorioposicion1s,
+AUTH/403/429yRetryAfterglobalesyrate1s conservados. TimeoutredGETquotesposicion3s,
+sin cambiar3sfrescura,STEP/STOP,previos/envíos ni alcanceSIM. Registrar intentos
+incluso conquoteidéntica mediantebackgroundexistente,sinHTTPextra ni permiso de
+operación. No asumir cobertura continua a partir de heartbeat; no reconstruir
+gaphistorico coneventosnuevos. Carga real sóloCURRENT_CONTEXT. Detalle
+POSITION_QUOTE_CONTINUITY.md;3sredno equivaleatiempodeventa total.
+
+23Nov2026: correccion tecnica de evidencia retrasada, sin cambiarV9 ni filtros.
+Un trade viejo nunca autoriza entrada. Con apertura/historia ya conocidas,
+recepcion ininterrumpida,ordenada ysinincertidumbre, se conservan sus relojes
+reales para no vetar una estrategia fresca posterior ni renovar su plazo30s.
+Precios actuales siguen<=3s, aperturasprevias/iniciales/actualesdentro y3% por
+cada banda; reconexion/unknownopen/correccion mantienen guardas. Evidencia
+durable porvela independiente delrawcap, sin permiso deoperacion ni escrituras
+extra en hilo de precios. Detalle DELAYED_STRATEGY_EVIDENCE.md; carga comprobada
+solo en CURRENT_CONTEXT. No demuestra causaexacta delcasoApplehistorico23Nov.
+
+19Nov2026: distinguir ventas propias/manuales por ID exacto y diario actualizado
+despues de consultar ordenes. Atribucion atomica antes de retener/cancelar;
+identidad de envio propio pendiente conserva reservas y espera conciliacion,
+sin cancelar otras ventas por esa ambiguedad. Una confirmacion propia retira
+solo su retencion falsa; mantiene retenciones manuales autenticas. No cambia
+estrategia, objetivo, stop20%, primera entrada ni reglas contra POST duplicados.
+Detalle REAL_EXTERNAL_ORDER_ATTRIBUTION.md; carga efectiva en CURRENT_CONTEXT.
+
 Refuerzo17/11/2026 de salida STOP20%: limpieza atomica de ventas propias
 PREPARED vencidas/sin enviar, prioridad del stop sobre objetivo no enviado y
 cancelacion de objetivo aceptado tras STOP persistido aun sin nueva quote.
@@ -387,3 +634,10 @@ Aviso actualizado 11/11/2026: el mismo mensaje añade ancho actual de Bollinger
 y ritmo observado, sin filtros, espera o consultas adicionales. No confundir
 ancho porcentual actual con expansión del 3% de cada borde. Datos insuficientes
 se indican explícitamente. [Definiciones](BOLLINGER_NOTICE_BANDWIDTH.md).
+
+
+19/11/2026: modalidad opcional REAL Ganancia escalonada (STEP10) por compania.
+VPS vigila Bid fresco y niveles10/20/30; cierra al retroceso o fallback inicial10,
+con stop20 prioritario. Sin venta objetivo fija en Schwab en este modo.
+Los porcentajes fijos conservan su funcionamiento; no modifica estrategia ni SIM.
+Detalle [Ganancia escalonada](REAL_STEP_PROFIT.md); estado de carga en CURRENT_CONTEXT.

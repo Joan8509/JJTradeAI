@@ -39,6 +39,106 @@ class ExternalCloseTests(TestCase):
         self.f.bid='1.10';self.f.ask='1.12';row=self.f.service.poll()[-1]
         self.f.broker(row,0,'WORKING');return row
 
+    def own_order_payload(self,row):
+        raw=deepcopy(self.f.responses[row['broker_id']])
+        raw.update(orderType='LIMIT',enteredTime=self.f.now.isoformat())
+        return raw
+
+    def test_app_target_created_during_account_get_is_not_a_manual_sale(self):
+        created=[]
+        def account_get(*args):
+            target=self.own_target();created.append(target)
+            return [self.own_order_payload(target)]
+        self.orders.side_effect=account_get
+        self.monitor.step()
+        rows=self.f.ledger.requests(journal.BINDING)
+        self.assertEqual(len(rows),2)
+        self.assertEqual(rows[-1]['state'],'ACKNOWLEDGED')
+        self.assertFalse(rows[0].get('external_close_hold',False))
+        self.assertFalse(self.queue.read(journal.BINDING)['paused'])
+        self.f.gateway.cancel.assert_not_called()
+
+    def test_ack_between_refreshed_read_and_atomic_attribution_cannot_cancel_target(self):
+        target=self.own_target();raw=self.own_order_payload(target)
+        saved=self.f.vault.data['requests'][target['id']]
+        saved.update(broker_id=None,state='SUBMITTING')
+        self.orders.return_value=[raw]
+        original=self.f.ledger.attribute_external_closes
+        def ack_then_attribute(*args):
+            saved.update(broker_id=target['broker_id'],state='WORKING')
+            return original(*args)
+        with patch.object(self.f.ledger,'attribute_external_closes',side_effect=ack_then_attribute):
+            self.monitor.step()
+        self.f.gateway.cancel.assert_not_called()
+        self.assertFalse(self.f.ledger.requests(journal.BINDING)[0].get('external_close_hold',False))
+        self.assertFalse(self.queue.read(journal.BINDING)['paused'])
+
+    def test_inflight_own_target_waits_for_exact_ack_then_releases_temporary_hold(self):
+        target=self.own_target();raw=self.own_order_payload(target)
+        self.f.vault.data['requests'][target['id']].update(broker_id=None,state='SUBMITTING')
+        self.orders.return_value=[raw]
+        self.monitor.step()
+        self.f.gateway.cancel.assert_not_called()
+        self.assertTrue(self.f.ledger.requests(journal.BINDING)[0]['external_close_hold'])
+        self.assertEqual(self.monitor.status()[self.buy['contract']]['state'],'WAITING_APP_ORDER_IDENTITY')
+        self.assertFalse(self.monitor.status()[self.buy['contract']]['detected'])
+        self.assertFalse(self.queue.read(journal.BINDING)['paused'])
+        self.f.vault.data['requests'][target['id']].update(broker_id=target['broker_id'],state='WORKING')
+        self.make().step()
+        parent=self.f.ledger.requests(journal.BINDING)[0]
+        self.assertFalse(parent['external_close_hold'])
+        self.assertIn(target['broker_id'],parent['external_close_resolved'])
+        self.f.gateway.cancel.assert_not_called()
+        self.assertEqual(len(self.f.ledger.requests(journal.BINDING)),2)
+
+    def test_preexisting_own_id_misclassification_is_repaired_without_cancel(self):
+        target=self.own_target()
+        parent=self.f.vault.data['requests'][self.buy['id']]
+        parent.update(external_close_hold=True,external_close_ids=[target['broker_id']])
+        self.orders.return_value=[]
+        self.monitor.step()
+        self.assertFalse(self.f.ledger.requests(journal.BINDING)[0]['external_close_hold'])
+        self.f.gateway.cancel.assert_not_called()
+        self.assertFalse(self.queue.read(journal.BINDING)['paused'])
+
+    def test_repair_of_own_id_keeps_a_genuine_manual_hold(self):
+        target=self.own_target()
+        parent=self.f.vault.data['requests'][self.buy['id']]
+        parent.update(external_close_hold=True,external_close_ids=[target['broker_id'],'999'])
+        result=self.f.ledger.attribute_external_closes(journal.BINDING,self.buy['id'],[])
+        self.assertEqual(result['broker_ids'],['999'])
+        self.assertTrue(result['parent']['external_close_hold'])
+        self.assertEqual(result['parent']['external_close_resolved'],[target['broker_id']])
+
+    def test_mixed_manual_sale_and_new_own_target_still_processes_manual_sale(self):
+        def account_get(*args):
+            target=self.own_target()
+            return [self.own_order_payload(target),self.raw]
+        self.orders.side_effect=account_get
+        self.monitor.step()
+        parent=self.f.ledger.requests(journal.BINDING)[0]
+        self.assertEqual(parent['external_close_ids'],['999'])
+        self.assertTrue(parent['external_close_hold'])
+        self.assertTrue(self.queue.read(journal.BINDING)['paused'])
+        self.f.gateway.cancel.assert_called_once()
+
+    def test_real_manual_sale_waits_for_pending_app_ack_without_cancelling_other_targets(self):
+        target=self.own_target()
+        self.f.vault.data['requests'][target['id']].update(broker_id=None,state='UNCERTAIN')
+        self.monitor.step()
+        self.f.gateway.cancel.assert_not_called()
+        self.assertTrue(self.f.ledger.requests(journal.BINDING)[0]['external_close_hold'])
+        self.f.vault.data['requests'][target['id']].update(broker_id=target['broker_id'],state='WORKING')
+        self.monitor.step()
+        self.f.gateway.cancel.assert_called_once()
+        self.assertTrue(self.queue.read(journal.BINDING)['paused'])
+
+    def test_exact_known_app_id_is_filtered_atomically_without_journal_change(self):
+        target=self.own_target();before=deepcopy(self.f.vault.data)
+        result=self.f.ledger.attribute_external_closes(journal.BINDING,self.buy['id'],[target['broker_id']])
+        self.assertEqual(result['broker_ids'],[])
+        self.assertEqual(self.f.vault.data,before)
+
     def test_full_close_pauses_all_rows_and_never_resells_even_after_restart(self):
         self.monitor.step();self.make().step();self.f.bid='.70';self.f.ask='.72';self.f.service.poll()
         rows=self.f.ledger.requests(journal.BINDING)

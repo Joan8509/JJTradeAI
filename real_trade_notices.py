@@ -16,6 +16,7 @@ from schwab_contracts import decimal
 
 
 class RealNoticeStore(RealEncryptedStore):
+    reuse_identical_publication=True
     def __init__(self):self.path=Path(__file__).resolve().parent/'exports/private_runtime/real_trade_notices.dpapi'
 
 
@@ -45,6 +46,7 @@ def format_execution(event,rows):
     if event.get('kind')=='EXIT_REVIEW':
         return '\n'.join(('SALIDA REAL REQUIERE ATENCIÓN · '+symbol+' '+side,
             ('Stop del 20% activado. La venta aún no está confirmada.' if event.get('reason')=='STOP' else
+             'Salida de ganancia escalonada activada. La venta aún no está confirmada.' if event.get('reason')=='STEP' else
              'La venta aún no está confirmada; revisa posición y órdenes en Schwab.'),
             stamp+' · La app está comprobando la salida y las cantidades disponibles.',
             'No se repetirá una orden cuyo envío o ejecución sean inciertos.'))
@@ -71,7 +73,7 @@ def format_execution(event,rows):
             stamp+' · La venta tiene un rechazo o una respuesta incierta.',
             'Los reintentos están bloqueados para evitar una venta duplicada.'))
     if event['instruction']=='BUY_TO_OPEN':
-        target='Manual' if event['target']=='MANUAL' else str(event['target'])+'%'
+        target='Ganancia escalonada' if event['target']=='STEP10' else 'Manual' if event['target']=='MANUAL' else str(event['target'])+'%'
         return '\n'.join(('COMPRA REAL CONFIRMADA · '+symbol+' '+side,
             size+' ejecutados · Precio medio $'+event['average'],
             stamp+' · Objetivo '+target+' · Stop 20%',
@@ -84,7 +86,8 @@ def format_execution(event,rows):
         profit=(decimal(event['average'])-cost)*quantity*100
         detail='Resultado bruto de esta venta: $'+format(profit,'.2f')+' · Antes de comisiones.'
     kind=('Cierre manual conciliado' if event['manual'] else 'Cierre solicitado en la app'
-        if parent and parent.get('exit_trigger')=='MANUAL' else 'Cierre automático')
+        if parent and parent.get('exit_trigger')=='MANUAL' else 'Ganancia escalonada'
+        if parent and parent.get('exit_trigger')=='STEP' else 'Cierre automático')
     return '\n'.join(('VENTA REAL CONFIRMADA · '+symbol+' '+side,
         size+' ejecutados · Precio medio $'+event['average'],
         stamp+' · '+kind,detail))
@@ -158,7 +161,8 @@ class RealTradeNotices:
                     if r.get('parent_id')==parent['id'] for f in r['fills'].values()):continue
             key=sha256((self.binding+'\0'+parent['id']+'\0EXIT_REVIEW\0'+state).encode()).hexdigest()
             events.append(dict(kind='EXIT_REVIEW',key=key,request=parent['id'],contract=contract,
-                quantity=sum(f['quantity'] for f in parent['fills'].values()),at=status['checked_at'],reason=status.get('reason')))
+                quantity=sum(f['quantity'] for f in parent['fills'].values()),at=status['checked_at'],reason=status.get('reason'),
+                code=state,error_type=status.get('error_type'),phase=status.get('phase')))
         for contract,status in self.target_status_provider().items():
             if not status.get('error'):continue
             parent=next((r for r in rows if r['id']==status.get('parent_id')),None)
@@ -191,14 +195,22 @@ class RealTradeNotices:
                 else:
                     saved.update(state='SUPERSEDED_NOT_SENT',at=now.isoformat());changed=True
             if changed:store.save(doc)
-        for event in events:
+            # Already claimed/delivered history is not a new send. Select from
+            # this current publication once; every remaining event STILL gets
+            # its own fresh atomic claim below, including concurrent senders.
+            pending=[]
+            for event in events:
+                prior=profile['events'].get(event['key'])
+                if prior and (prior['state']!='RETRY_AFTER' or now<aware(datetime.fromisoformat(prior['retry_at']))):continue
+                pending.append(event)
+        for event in pending:
             with store.locked():
                 doc=self._document(store);profile=doc['profiles'][self.binding]
                 prior=profile['events'].get(event['key'])
                 if prior and (prior['state']!='RETRY_AFTER' or now<aware(datetime.fromisoformat(prior['retry_at']))):continue
                 historical=aware(datetime.fromisoformat(event['at']))<aware(datetime.fromisoformat(profile['activated_at']))
                 state='HISTORICAL_NOT_SENT' if historical else 'DELIVERY_CLAIMED'
-                profile['events'][event['key']]=dict(state=state,at=now.isoformat(),event=event)
+                profile['events'][event['key']]=dict(state=state,at=aware(self.clock()).isoformat(),event=event)
                 store.save(doc)
             if historical:continue
             state='DELIVERY_UNCONFIRMED';message_id=None;code=None;retry_at=None
@@ -215,7 +227,8 @@ class RealTradeNotices:
                     retry_at=(aware(self.clock())+timedelta(seconds=max(1,getattr(error,'retry_after_seconds',None) or 60))).isoformat()
             with store.locked():
                 doc=self._document(store);saved=doc['profiles'][self.binding]['events'][event['key']]
-                saved.update(state=state,message_id=message_id if state=='TELEGRAM_ACCEPTED' else None,code=code,retry_at=retry_at)
+                saved.update(state=state,message_id=message_id if state=='TELEGRAM_ACCEPTED' else None,code=code,retry_at=retry_at,
+                    delivery_finished_at=aware(self.clock()).isoformat())
                 store.save(doc)
             attempted+=1
         with store.locked():

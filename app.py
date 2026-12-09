@@ -1,5 +1,13 @@
 """Interfaz local de decisión asistida para JJTrade AI."""
 
+# REAL/home do not need the historical analysis imports below. Render them
+# before pandas can block another browser session on a cold import lock.
+if __name__ == "__main__":
+    from dashboard_entry import render_fast_entry
+    if render_fast_entry():
+        import streamlit as _entry_st
+        _entry_st.stop()
+
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone

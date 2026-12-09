@@ -13,6 +13,19 @@ from schwab_option_order_request import prepare_option_limit
 
 
 class RealQueueTests(TestCase):
+    def test_slow_optional_hint_does_not_hold_full_validation_or_authorize_purchase(self):
+        from threading import Event
+        from real_entry_signal_hints import BoundedSignalHints
+        release=Event()
+        hints=BoundedSignalHints('unused',reader=lambda database,symbols:release.wait(2))
+        provider=Mock(return_value=None)
+        try:
+            self.queue.step(journal.BINDING,self.execution,provider,signal_symbols=hints)
+            self.assertFalse(release.is_set())
+            self.assertEqual(provider.call_count,2)
+            self.execution.enter.assert_not_called()
+        finally:release.set()
+
     def test_signal_hints_skip_idle_companies_before_preparation_and_read_once(self):
         self.single_radar()
         hints=Mock(return_value=frozenset({'MSFT'}))

@@ -103,5 +103,63 @@ class ReferenceRecoveryTests(unittest.TestCase):
             adapter.run(['AAPL'],Mock())
             stream.assert_called_once();stream.return_value.run.assert_called_once()
             recovery.return_value.start.assert_called_once();recovery.return_value.close.assert_called_once()
+            self.assertIsNone(worker.reference_recovery_request)
+
+    def test_detector_gap_wakes_recovery_before_five_minute_sweep(self):
+        minute=CANDLE-timedelta(minutes=1)
+        frame=self.store.load_frame(symbol='AAPL',provider='ALPACA',feed='iex',start=minute,end=minute)
+        provider=Mock();provider.fetch_minute_bars.return_value=frame;clock=[100.]
+        repair=ReferenceRecovery(self.config,self.store,['AAPL'],provider=provider,monotonic=lambda:clock[0])
+        repair.service_once(CANDLE);self.remove(minute,CANDLE);clock[0]+=1
+        self.assertIsNone(repair.service_once(CANDLE))
+        self.assertTrue(repair.request('AAPL'));provider.fetch_minute_bars.assert_not_called()
+        result=repair.service_once(CANDLE)
+        self.assertEqual(result['trigger'],'DETECTOR_REFERENCE_GAP')
+        self.assertEqual(result['symbols']['AAPL']['status'],'REPAIRED')
+        self.assertEqual(provider.fetch_minute_bars.call_count,1)
+
+    def test_urgent_requests_coalesce_upgrade_opening_and_stay_bounded(self):
+        repair=ReferenceRecovery(self.config,self.store,['AAPL'],provider=Mock(),monotonic=lambda:100.)
+        for _ in range(200):repair.request('AAPL',include_opening=True)
+        self.assertEqual(repair._requested,{'AAPL':True});self.assertFalse(repair.request('UNKNOWN'))
+        with patch.object(repair,'sweep',return_value={'symbols':{}}) as sweep:
+            repair.service_once(CANDLE)
+            sweep.assert_called_once_with(CANDLE,symbols=['AAPL'],opening_symbols={'AAPL'})
+        self.assertFalse(repair.request('AAPL'))
+
+    def test_urgent_budget_does_not_drop_later_symbols(self):
+        symbols=['AAPL','MSFT','NVDA','TSLA','QQQ'];repair=ReferenceRecovery(self.config,self.store,symbols,provider=Mock())
+        for symbol in symbols:repair.request(symbol)
+        with patch.object(repair,'sweep',return_value={'symbols':{}}) as sweep:
+            repair.service_once(CANDLE);repair.service_once(CANDLE)
+        self.assertEqual(sweep.call_args_list[0].kwargs['symbols'],symbols[:4])
+        self.assertEqual(sweep.call_args_list[1].kwargs['symbols'],symbols[4:])
+
+    def test_urgent_wakeup_cannot_bypass_global_retry_after(self):
+        clock=[100.];provider=Mock()
+        provider.fetch_minute_bars.side_effect=HTTPError('https://fixture.invalid',429,'fixture',{'Retry-After':'900'},None)
+        repair=ReferenceRecovery(self.config,self.store,['MSFT','NVDA'],provider=provider,monotonic=lambda:clock[0])
+        repair.request('MSFT');repair.service_once(CANDLE);clock[0]+=16;repair.request('NVDA')
+        self.assertIsNone(repair.service_once(CANDLE));self.assertEqual(provider.fetch_minute_bars.call_count,1)
+        clock[0]=1001.;repair.service_once(CANDLE);self.assertEqual(provider.fetch_minute_bars.call_count,2)
+
+    def test_opening_recovery_only_requests_completed_exact_first_minute(self):
+        self.remove(CANDLE,CANDLE+timedelta(minutes=1))
+        self.assertEqual(missing_reference_windows(self.db,'AAPL','iex',CANDLE+timedelta(seconds=59),include_opening=True),[])
+        self.assertEqual(missing_reference_windows(self.db,'AAPL','iex',CANDLE+timedelta(seconds=61),include_opening=True),[(CANDLE,CANDLE+timedelta(minutes=1))])
+
+    def test_completed_opening_is_recovered_without_fetching_developing_prices(self):
+        frame=pd.DataFrame([dict(date=CANDLE,open=100.,high=101.,low=99.,close=100.,volume=100)])
+        provider=Mock();provider.fetch_minute_bars.return_value=frame
+        repair=ReferenceRecovery(self.config,self.store,['AAPL'],provider=provider);repair.request('AAPL',include_opening=True)
+        result=repair.service_once(CANDLE+timedelta(seconds=61))
+        self.assertEqual(result['symbols']['AAPL']['status'],'REPAIRED')
+        self.assertEqual(provider.fetch_minute_bars.call_args.kwargs,dict(start=CANDLE,end=CANDLE))
+        self.assertEqual(result['signals_evaluated'],0)
+
+    def test_stop_cancels_urgent_recovery_without_provider_call(self):
+        provider=Mock();repair=ReferenceRecovery(self.config,self.store,['AAPL'],provider=provider)
+        repair.request('AAPL');repair.stop.set();self.assertIsNone(repair.service_once(CANDLE))
+        provider.fetch_minute_bars.assert_not_called()
 
 if __name__=='__main__':unittest.main()

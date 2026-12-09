@@ -147,9 +147,10 @@ class ExtendedGeometryTests(unittest.TestCase):
         self.assertAlmostEqual(preview['bollinger_lower'], lower)
         self.assertFalse(preview['can_operate'])
 
-    def test_stale_and_correction_guards_unchanged(self):
+    def test_delayed_evidence_has_no_signal_and_correction_still_quarantines(self):
         self.now = OPEN+timedelta(seconds=5)
-        self.assertEqual(self.geometry.observe(trade(100., OPEN), self.now)[1], 'DISCONNECTED_OR_STALE')
+        snapshot,reason=self.geometry.observe(trade(100., OPEN), self.now)
+        self.assertEqual(reason,'STALE_EVIDENCE_ONLY');self.assertIsNone(snapshot['signal'])
         self.geometry.observe(dict(T='c', S='AAPL'), self.now)
         self.assertEqual(self.observe(100., 6, 2)[1], 'CORRECTION_QUARANTINE')
 
