@@ -1,5 +1,28 @@
 # Reglas estables de JJTrade AI
 
+09Dic2026, detector: consultas de calendario/historia/apertura/relojes salen
+del hilo ordenado de precios a pool fijo/acotado. Lecturas RO con transaccion
+nueva, resultados por simbolo/vela/generacion; commit invalida revision ybarra
+pendiente conserva fence. Poll no bloqueante, sin fallbackSQL inline. Un
+resultado no cambia estados ni emite senal desde hilo auxiliar; solo nuevo
+tick real vigente aplica referencias. Conservar apertura cierta, correcciones,
+scope, periodos, dedup,3s/30s originales; no renovar reloj ni emitir historicos.
+Detalle BOLLINGER_REFERENCE_INPUTS.md; carga/pruebas soloCURRENT/diario.
+
+09Dic2026: agenda REAL usa publicacion atomica actual decola solo para elegir
+candidatas; claim/escrituras siempre serializados y revalidando pausa/retirada.
+Optin decodedreuse decola exige bytes/SID actuales iguales, no permisos TTL.
+Recuperacion unica ya autorizada espera senal vigente SIN gastar preview/intent
+si falta vigencia, dentro30soriginales/reservaoriginal; no amplia elegibilidad.
+Guardas antes/despuesOAuth siguen nuevas y guardan causa saneada sin cambiar
+prueba noHTTP. REAL aisa cotizaciones de exposicion confirmada y calendario en
+roles separados: no reestampar quotes, frescura3sSTEP/30sotros; calendario<3s
+desde INICIOlectura ysin reuse despueserror; horaactual sigue dentro de sesion.
+Salidas conservan claims/cantidad/retenciones/cierre manual/STOP20. Fillsdurables
+despiertan roles tambien mediantewrapperdeproduccion. Detalle
+REAL_EXIT_INPUTS_PRECISION.md. No pisostempranosnuevos/estrategia/SIM. Carga y
+pruebas efectivas SOLOcontexto/diario, no inferir salud desde estas reglas.
+
 08Dic2026: diario/recibos/avisos pueden reutilizar decodificacion SOLOtrasleer
 ciphertext actual completo ySIDactual iguales byteporbyte, sinTTL/mtime/fallback.
 Copias aisladas; OAuth/credenciales excluidos. Claims/locks/dosguardas frescas y

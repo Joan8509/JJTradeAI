@@ -5,7 +5,7 @@ Confirmed option executions alone establish owned quantities. Entry readiness
 does not prevent monitoring/canceling/closing an already-owned position.
 """
 from datetime import datetime, timedelta, timezone
-from threading import RLock
+from threading import RLock,local
 
 from real_order_ledger import RealOrderBlocked, TERMINAL
 from schwab_connection import aware
@@ -47,6 +47,8 @@ class RealExecutionService:
         self.entry_quote_provider=entry_quote_provider
         self.entry_cost=entry_cost or (lambda draft:None)
         self.exit_admission=lambda contract:True
+        self.exit_admission_rows=None
+        self._guard_diagnostic=local()
         self.exit_retry_proof=lambda parent,rejected,quantity:None
         self.exit_observations={}
         self.entry_metrics=None
@@ -133,25 +135,35 @@ class RealExecutionService:
 
     def commit_guard(self,row,action):
         """Transport calls this again after OAuth/waits; no cached UI grant."""
+        self._guard_diagnostic.value=(row.get('id'),action,None)
+        def deny(code):
+            self._guard_diagnostic.value=(row.get('id'),action,code)
+            return False
         rows=self.ledger.requests(self.binding)
         owned=next((r for r in rows if r['id']==row.get('id')),None)
-        if owned!=row:return False
+        if owned!=row:return deny('LIVE_DURABLE_REQUEST_CHANGED')
         if action=='CANCEL':return row['state']=='CANCEL_SUBMITTING'
-        if action!='SUBMIT' or row['state']!='SUBMITTING':return False
+        if action!='SUBMIT' or row['state']!='SUBMITTING':return deny('LIVE_SUBMISSION_STATE_CHANGED')
         self.draft_for(row)
         if row['instruction']=='BUY_TO_OPEN':
             # One fresh, locked snapshot for this check. The gateway invokes
             # us again after OAuth/backoff; nothing is reused across checks.
-            if any(r.get('external_close_hold') for r in rows):return False
+            if any(r.get('external_close_hold') for r in rows):return deny('LIVE_EXTERNAL_CLOSE_REQUIRES_RECONCILIATION')
             if row.get('entry_retry_of'):
                 from real_entry_requote import parent_matches
                 prior=next((r for r in rows if r['id']==row['entry_retry_of']),{})
-                if not parent_matches(prior,row,self.clock()):return False
+                if not parent_matches(prior,row,self.clock()):return deny('LIVE_ENTRY_RECOVERY_CHANGED')
             key=self._entry_signals.get(row['id'])
-            return (key is not None and self.entry_ready() is True and self.signal_current(key) is True
-                and self.entry_admission(self.draft_for(row)) is True)
+            if key is None:return deny('LIVE_ENTRY_SIGNAL_UNKNOWN')
+            if self.entry_ready() is not True:return deny('LIVE_ENTRY_READINESS_CHANGED')
+            if self.signal_current(key) is not True:
+                owner=getattr(self.signal_current,'__self__',None)
+                reason=getattr(owner,'signal_failure_code',None)
+                return deny(reason(key) if callable(reason) else 'LIVE_ENTRY_SIGNAL_NOT_CURRENT')
+            if self.entry_admission(self.draft_for(row)) is not True:return deny('LIVE_ENTRY_PREVIEW_NOT_CURRENT')
+            return True
         parent=next((r for r in rows if r['id']==row.get('parent_id')),None)
-        if parent and parent.get('external_close_hold'):return False
+        if parent and parent.get('external_close_hold'):return deny('LIVE_EXTERNAL_CLOSE_REQUIRES_RECONCILIATION')
         if row.get('exit_recovery_proof') is not None:
             from real_exit_recovery import validate_retry_proof
             proof=row['exit_recovery_proof']
@@ -166,7 +178,16 @@ class RealExecutionService:
         if row.get('exit_role')=='BROKER_TARGET':
             if row.get('price_proof')!=self._target_permits.get(row['id']):return False
             if not parent or parent.get('exit_trigger') in ('STOP','MANUAL'):return False
-        return row.get('parent_id') is not None and self.exit_admission(row['contract']) is True
+        return row.get('parent_id') is not None and self._exit_permitted(row['contract'],rows) is True
+
+    def guard_failure_code(self,row,action):
+        """Diagnostic of this thread's last exact guard call, never permission."""
+        identity,saved_action,code=getattr(self._guard_diagnostic,'value',(None,None,None))
+        return code if (identity,saved_action)==(row.get('id'),action) else None
+
+    def _exit_permitted(self,contract,rows):
+        if self.exit_admission_rows is not None:return self.exit_admission_rows(contract,rows=rows)
+        return self.exit_admission(contract)
 
     def place_broker_target(self,buy_id,draft,proof):
         """Reserve a validated profit limit; no slow HTTP holds the exit lock."""
@@ -369,7 +390,10 @@ class RealExecutionService:
                             checked_at=aware(self.clock()).isoformat(),state=code,parent_id=row['id'],
                             reason=self.exit_observations.get(row['contract'],{}).get('reason',row.get('exit_trigger')),
                             error_type=type(error).__name__ if type(error).__name__ in
-                                ('TypeError','ValueError','KeyError','PermissionError','OSError','RuntimeError','RealOrderBlocked','SchwabError') else 'OtherError')
+                                ('TypeError','ValueError','KeyError','PermissionError','OSError','RuntimeError','RealOrderBlocked','SchwabError','StopIteration','OperationalError') else 'OtherError')
+                        if code=='LIVE_EXIT_QUOTE_PENDING':
+                            self.exit_observations[row['contract']]['state']='WAITING_FOR_POSITION_QUOTE'
+                            continue
                         results.append(dict(id=row['id'],state='LIVE_EXIT_REQUIRES_REVIEW',code=code))
             return results
 
@@ -403,13 +427,16 @@ class RealExecutionService:
         # Closed historical buys must not wait on the market calendar.
         end=aware(datetime.fromisoformat(plan['session_close']))
         if self.exit_session_provider:
-            start,end=self.exit_session_provider(now)
+            with phase(self.entry_metrics,buy['id'],'exit_calendar'):
+                start,end=self.exit_session_provider(now)
             if not aware(start)<=now<aware(end):return None
         elif now>=end:return None
         if buy.get('external_close_hold'):
             self.exit_observations[buy['contract']]=dict(checked_at=now.isoformat(),state='EXTERNAL_MANUAL_CLOSE_DETECTED')
             return None
-        if self.exit_admission(buy['contract']) is not True:
+        with phase(self.entry_metrics,buy['id'],'exit_admission'):
+            permitted=self._exit_permitted(buy['contract'],rows)
+        if permitted is not True:
             raise RealOrderBlocked('LIVE_EXTERNAL_CLOSE_REQUIRES_RECONCILIATION')
         if buy.get('exit_trigger')=='STOP':
             # A previously confirmed stop does not need another quote to

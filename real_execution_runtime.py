@@ -64,10 +64,13 @@ class RealExecutionWorker:
         self.queue=queue;self.execution=execution;self.prepare_entry=prepare_entry
         self._clock=monotonic;self._stop=Event();self._wake=signal_wakeup if signal_wakeup is not None else Event();self._mutex=Lock()
         self._order_wake=Event();self._target_wake=Event();self._notice_wake=Event();self._exit_wake=Event()
+        self._price_wake=Event()
         coordinator=getattr(execution,'coordinator',None)
         if coordinator is not None:coordinator.submission_observer=self._order_wake.set
         self._threads=[];self._heartbeat={};self._last_errors={};self._turn_seconds={}
-        execution.order_observation_observer=self._observed_order
+        from real_live_commands import CommandExecution
+        observation_target=execution.execution if isinstance(execution,CommandExecution) else execution
+        observation_target.order_observation_observer=self._observed_order
         self._running_since={};self._slow_turns={}
         self.preparation=preparation
         self.separate_observation=separate_observation;self.notices=notices
@@ -76,6 +79,7 @@ class RealExecutionWorker:
         self.external_closes=None
         self.commands=None
         self.diagnostics=None
+        self.position_prices=None;self.exit_calendar=None
         if getattr(execution,'entry_requote_enabled',False) is True:
             execution.set_entry_quote_wakeup(self._order_wake.set)
 
@@ -91,6 +95,8 @@ class RealExecutionWorker:
             if self.preparation is not None:roles.append(('preparation',2.))
             if self.commands is not None:roles.append(('commands',.2))
             if self.diagnostics is not None:roles.append(('diagnostics',.2))
+            if self.position_prices is not None:roles.append(('position_quotes',.2))
+            if self.exit_calendar is not None:roles.append(('exit_calendar',.5))
             for role,interval in roles:
                 thread=Thread(target=self._loop,args=(role,interval),name='JJTrade-real-'+role,daemon=True)
                 self._threads.append(thread)
@@ -103,6 +109,7 @@ class RealExecutionWorker:
         # Event signals only: a slow later GET cannot postpone exits or notices.
         if row.get('fills'):
             self._exit_wake.set();self._notice_wake.set();self._target_wake.set()
+            self._price_wake.set()
         if row.get('fills') or row.get('state') in ('CANCELED','REJECTED','EXPIRED'):
             self._wake.set()
 
@@ -134,6 +141,8 @@ class RealExecutionWorker:
                 elif role=='entry_quotes':self.execution.observe_pending_entry_quotes()
                 elif role=='commands':self.commands()
                 elif role=='diagnostics':self.diagnostics()
+                elif role=='position_quotes':self.position_prices.step()
+                elif role=='exit_calendar':self.exit_calendar.step()
                 else:
                     kwargs=dict(monitor=False)
                     if self.signal_symbols is not None:kwargs['signal_symbols']=self.signal_symbols
@@ -146,6 +155,8 @@ class RealExecutionWorker:
                     'LIVE_EXTERNAL_CLOSE_MONITOR_UNAVAILABLE' if role=='external_closes' else
                     'LIVE_MANUAL_COMMANDS_UNAVAILABLE' if role=='commands' else
                     'LIVE_ENTRY_DIAGNOSTICS_UNAVAILABLE' if role=='diagnostics' else
+                    'LIVE_POSITION_QUOTES_UNAVAILABLE' if role=='position_quotes' else
+                    'LIVE_EXIT_CALENDAR_NOT_CURRENT' if role=='exit_calendar' else
                     'LIVE_PREPARATION_UNAVAILABLE' if role=='preparation' else 'LIVE_ENTRY_REQUIRES_REVIEW')
             with self._mutex:
                 self._heartbeat[role]=self._clock();self._last_errors[role]=error
@@ -157,10 +168,13 @@ class RealExecutionWorker:
                         count=previous.get('count',0)+1,frames=previous.get('frames',[]))
             if role=='entries':
                 self._wake.wait(max(0.,interval-(self._clock()-started)));self._wake.clear()
-            elif role in ('orders','targets','notices','exits'):
-                event={'orders':self._order_wake,'targets':self._target_wake,'notices':self._notice_wake,'exits':self._exit_wake}[role]
+            elif role in ('orders','targets','notices','exits','position_quotes'):
+                event={'orders':self._order_wake,'targets':self._target_wake,'notices':self._notice_wake,'exits':self._exit_wake,'position_quotes':self._price_wake}[role]
                 event.wait(max(0.,interval-(self._clock()-started)));event.clear()
             else:self._stop.wait(max(0.,interval-(self._clock()-started)))
+        if role=='exit_calendar':
+            close=getattr(self.exit_calendar,'close',None)
+            if callable(close):close()
 
     def status(self):
         with self._mutex:
@@ -192,6 +206,13 @@ class RealExecutionWorker:
                 bounded_storage_mutex_revision=__import__('real_live_storage').BOUNDED_MUTEX_REVISION,
                 entry_deferred_diagnostics_revision=1 if self.diagnostics is not None else 0,
                 entry_queue_current_revision=__import__('real_automatic_queue').CURRENT_PLAN_READ_REVISION,
+                entry_schedule_publication_revision=__import__('real_automatic_queue').SCHEDULING_PUBLICATION_REVISION,
+                exit_inputs_revision=1 if self.position_prices is not None and self.exit_calendar is not None else 0,
+                exit_calendar_reader_revision=getattr(getattr(self.exit_calendar,'reader',None),'revision',0),
+                position_quotes_current=bool(self.position_prices is None or (not self._stop.is_set() and
+                    'position_quotes' in self._heartbeat and now-self._heartbeat['position_quotes']<3 and not self._last_errors.get('position_quotes'))),
+                exit_calendar_current=bool(self.exit_calendar is None or (not self._stop.is_set() and
+                    'exit_calendar' in self._heartbeat and now-self._heartbeat['exit_calendar']<3 and not self._last_errors.get('exit_calendar'))),
                 entry_dispatch_timing=(self.execution.entry_metrics.snapshot()
                     if getattr(self.execution,'entry_metrics',None) is not None else {}),
                 monitor_latency_revision=1,exit_observation_wakeup_revision=1,
@@ -230,6 +251,7 @@ class RealExecutionWorker:
         self._stop.set();self._wake.set()
         self._order_wake.set();self._target_wake.set();self._notice_wake.set()
         self._exit_wake.set()
+        self._price_wake.set()
         for thread in self._threads:thread.join(timeout=.25)
         close=getattr(self._wake,'close',None)
         if callable(close) and not any(t.is_alive() and t.name.endswith('-entries') for t in self._threads):close()

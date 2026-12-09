@@ -58,7 +58,7 @@ class RealCapitalGuard:
         self._authorization_state='UNKNOWN';self._authorization_checked=None
         self.owns_active_submission=lambda row:False
 
-    def external_close_conflicts(self):
+    def external_close_conflicts(self,*,rows=None):
         """Unknown external sells freeze only the affected app-owned contract.
 
         Discovery never imports fills or assumes an omitted positions list is
@@ -66,7 +66,7 @@ class RealCapitalGuard:
         pending or ambiguous evidence keeps this contract blocked.
         Uses the existing background GET; no HTTP on the execution path.
         """
-        rows=self.ledger.requests(self.context.binding)
+        if rows is None:rows=self.ledger.requests(self.context.binding)
         known={str(r['broker_id']) for r in rows if r.get('broker_id')}
         contracts={r['contract'] for r in rows if r.get('instruction')=='BUY_TO_OPEN' and r.get('fills')}
         with self._lock:orders=list(self._broker_orders)
@@ -80,7 +80,7 @@ class RealCapitalGuard:
                     conflicts.add(contract)
         return sorted(conflicts)
 
-    def exit_permitted(self,contract):return contract not in self.external_close_conflicts()
+    def exit_permitted(self,contract,*,rows=None):return contract not in self.external_close_conflicts(rows=rows)
 
     def rejected_exit_retry_proof(self,parent,rejected,quantity):
         """Local check only; request fresh background GETs instead of exit HTTP."""

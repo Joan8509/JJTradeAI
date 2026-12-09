@@ -97,8 +97,10 @@ class SignalReferenceLatencyTests(unittest.TestCase):
             return self.closes
         with patch.object(self.geometry,'_history',side_effect=delayed):
             snapshot,reason=self.geometry.observe(trade(104.,self.now,2),self.now)
-        self.assertIsNone(snapshot)
-        self.assertEqual(reason,'DISCONNECTED_OR_STALE')
+        # V9 retains causal evidence, without granting a stale price an exit.
+        self.assertIsNone(snapshot['signal'])
+        self.assertEqual(reason,'STALE_EVIDENCE_ONLY')
+        self.assertEqual(snapshot['geometry']['candidate_side'],'SUPERIOR')
         self.now+=timedelta(seconds=1)
         snapshot,reason=self.geometry.observe(trade(104.,self.now,3),self.now)
         self.assertEqual(reason,'EXIT')
@@ -144,12 +146,16 @@ class SignalReferenceLatencyTests(unittest.TestCase):
         self.assertEqual(set(receipt),{'utc','pid','revision','source_sha256','sqlite_version',
             'strategy_version','expansion_source_sha256','minimum_band_expansion_pct','detector_source_sha256',
             'timing_revision','bar_storage_revision','reference_scope_fence_revision',
-            'breakout_clock_revision','breakout_window_seconds','breakout_clock_sha256','market_wakeup_revision'})
+            'breakout_clock_revision','breakout_window_seconds','breakout_clock_sha256','market_wakeup_revision',
+            'reference_recovery_revision','reference_recovery_sha256','delayed_evidence_revision',
+            'candle_audit_revision','bar_storage_busy_retry_revision','async_reference_inputs_revision','reference_inputs_sha256'})
         self.assertEqual(receipt['strategy_version'],bollinger_tick_stream.STRATEGY_VERSION)
         self.assertEqual(receipt['minimum_band_expansion_pct'],3)
         self.assertEqual(receipt['sqlite_version'],sqlite3.sqlite_version)
         self.assertEqual(receipt['pid'],os.getpid())
         self.assertEqual(receipt['source_sha256'],hashlib.sha256(Path(bollinger_tick_stream.__file__).read_bytes()).hexdigest())
+        self.assertEqual(receipt['async_reference_inputs_revision'],0)
+        self.assertEqual(receipt['reference_inputs_sha256'],hashlib.sha256(Path(bollinger_tick_stream.__file__).with_name('bollinger_reference_inputs.py').read_bytes()).hexdigest())
 
 
 if __name__=='__main__':

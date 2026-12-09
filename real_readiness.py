@@ -3,6 +3,8 @@ from datetime import datetime,timezone
 from decimal import Decimal,InvalidOperation
 
 REASONS={
+ 'LIVE_POSITION_QUOTES_UNAVAILABLE':('La consulta de precios de la posicion requiere revision.','Revisa la conexion de datos y las posiciones en Schwab.'),
+ 'LIVE_EXIT_CALENDAR_NOT_CURRENT':('El calendario de salidas no esta actualizado.','La VPS vuelve a comprobarlo; revisa el servicio si persiste.'),
  'LIVE_COLLECTOR_NOT_CURRENT':('El receptor de precios no está actualizado.','Las compras esperan a que se recupere la conexión de mercado; tu selección se conserva.'),
  'LIVE_HOST_NOT_CURRENT':('El ejecutor no ha publicado un estado reciente.','Espera la comprobación de la VPS; si persiste, revisa el servicio.'),
  'LIVE_OPTION_DATA_REAUTHORIZE':('Falta autorizar JJTradeAI-Datos.','Usa «Reconectar con Schwab» → JJTradeAI-Datos.'),

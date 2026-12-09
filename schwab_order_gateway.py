@@ -46,7 +46,15 @@ class SchwabOrderGateway:
             raise SchwabError('ORDER_DURABLE_CLAIM_REQUIRED')
         if action=='SUBMIT' and aware(self._utcnow())>=aware(datetime.fromisoformat(row['expires_at'])):
             raise SchwabError('ORDER_REQUEST_NOT_CURRENT')
-        if self._guard(deepcopy(row),action) is not True:raise SchwabError('ORDER_GATEWAY_NOT_READY')
+        if self._guard(deepcopy(row),action) is not True:
+            failure=SchwabError('ORDER_GATEWAY_NOT_READY')
+            diagnostic=getattr(getattr(self._guard,'__self__',None),'guard_failure_code',None)
+            if callable(diagnostic):
+                try:
+                    code=diagnostic(row,action)
+                    if isinstance(code,str) and re.fullmatch('[A-Z_]{1,100}',code):failure.cause_code=code
+                except Exception:pass
+            raise failure
 
     def _token(self):
         token=None
@@ -111,7 +119,10 @@ class SchwabOrderGateway:
         except Exception as error:
             code=getattr(error,'code','ORDER_PREPARATION_FAILED')
             if not isinstance(code,str) or not re.fullmatch('[A-Z_]{1,100}',code):code='ORDER_PREPARATION_FAILED'
-            raise OrderNotDispatched(code) from None
+            failure=OrderNotDispatched(code)
+            detail=getattr(error,'cause_code',None)
+            if isinstance(detail,str) and re.fullmatch('[A-Z_]{1,100}',detail):failure.cause_code=detail
+            raise failure from None
         failure=None
         try:
             metrics=self.entry_metrics if action=='SUBMIT' else None

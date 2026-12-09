@@ -8,19 +8,22 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 import secrets
+import time
 from threading import RLock
 
 from real_order_ledger import RealOrderBlocked, TERMINAL, UNCERTAIN
 from real_trade_preparation import normalize_rows, _binding
 from schwab_connection import aware
-from real_live_storage import RealEncryptedStore as EncryptedSchwabStore
+from real_live_storage import RealEncryptedStore as EncryptedSchwabStore,load_display_document
 from real_entry_latency import phase
 
 PURPOSE='REAL_AUTOMATIC_QUEUE_V1'
 CURRENT_PLAN_READ_REVISION=1
+SCHEDULING_PUBLICATION_REVISION=1
 
 
 class RealAutomationStore(EncryptedSchwabStore):
+    reuse_identical_publication=True
     def __init__(self):
         self.path=Path(__file__).resolve().parent/'exports/private_runtime/real_automation.dpapi'
 
@@ -50,6 +53,16 @@ class RealAutomaticQueue:
         with store.locked():
             plan=self._document(store)['profiles'].get(binding)
             return deepcopy({k:v for k,v in plan.items() if k!='history'}) if plan else None
+
+    def read_for_scheduling(self,binding):
+        """Fresh atomic publication, advisory only; every claim still locks anew."""
+        _binding(binding);store=self.store_factory()
+        try:doc=load_display_document(store)
+        except FileNotFoundError:return None
+        if doc.get('purpose')!=PURPOSE or not isinstance(doc.get('profiles'),dict):
+            raise RealOrderBlocked('LIVE_QUEUE_INVALID')
+        plan=doc['profiles'].get(binding)
+        return deepcopy({k:v for k,v in plan.items() if k!='history'}) if plan else None
 
     def arm(self,binding,rows,*,session_open,session_close,execution_ready,repeat_new_signals=True,first_entry_only=False):
         """Only an explicit UI action may arm a verified, connected executor."""
@@ -160,6 +173,14 @@ class RealAutomaticQueue:
                 or buy.get('entry_requote_request')):return False
         key=buy['entry_signal']['key']
         if key!=row.get('claim') or key in row.get('requotes_used',()):return False
+        # No network/preview/recovery attempt is spent on a stale or retracted
+        # signal. Keep the same reserved company until fresh evidence arrives
+        # within the ORIGINAL 30s; eligible() above still expires that window.
+        try:current=execution.signal_current(key) is True
+        except Exception:current=False
+        if not current:
+            events.append(dict(id=row['id'],state='LIVE_REQUOTE_WAITING_FOR_SIGNAL'))
+            return True
         def claim(current,item):
             if (current['paused'] or current.get('entry_consumed') or current.get('entry_owner')!=item['id']
                     or item['state']!='ORDER_SENT' or item.get('request_id')!=buy['id']
@@ -224,9 +245,10 @@ class RealAutomaticQueue:
         """
         _binding(binding)
         if execution.binding!=binding:raise RealOrderBlocked('LIVE_QUEUE_ACCOUNT_MISMATCH')
+        scan_started=time.monotonic();scan_at=datetime.now(timezone.utc).isoformat()
         with self._lock:
             events=execution.poll() if monitor else []
-            plan=self.read_current(binding)
+            plan=self.read_for_scheduling(binding)
             if not plan:return events
             now=aware(self.clock())
             hints=None;hints_read=False
@@ -285,6 +307,7 @@ class RealAutomaticQueue:
                 # chain/preview HTTP. The authoritative check below remains.
                 candidate=deepcopy(row)
                 candidate['_signal_after']=row['completed_at'] or plan['armed_at']
+                preparation_at=datetime.now(timezone.utc).isoformat();scan_seconds=time.monotonic()-scan_started
                 try:proposal=prepare_entry(candidate)
                 except Exception:
                     events.append(dict(id=row['id'],state='LIVE_OPPORTUNITY_UNAVAILABLE'));continue
@@ -299,6 +322,10 @@ class RealAutomaticQueue:
                 if root!=row['symbol'] or aware(proposal['session_close'])!=aware(datetime.fromisoformat(plan['session_close'])):
                     raise RealOrderBlocked('LIVE_QUEUE_SELECTION_CHANGED')
                 first=aware(proposal['first_signal_at']);key=proposal['signal_key']
+                try:
+                    metrics=getattr(execution,'entry_metrics',None)
+                    if metrics is not None:metrics.record(key,'queue_scan',scan_at,scan_seconds,None,finished_at=preparation_at)
+                except Exception:pass
                 after=aware(datetime.fromisoformat(row['completed_at'] or plan['armed_at']))
                 if first<=after or key in row['used_signals']:continue
                 def claim(current,item):

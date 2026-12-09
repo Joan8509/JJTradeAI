@@ -294,12 +294,13 @@ class RealOrderLedger:
             self._event(doc,row,'ACKNOWLEDGED' if valid else 'UNCERTAIN')
             return deepcopy(row)
 
-    def submission_not_attempted(self,binding,identity,code):
+    def submission_not_attempted(self,binding,identity,code,*,guard_reason=None):
         with self._document(write=True) as doc:
             row=self._row(doc,binding,identity)
             if row['state']!='SUBMITTING' or row.get('broker_id') or row['fills']:
                 raise RealOrderBlocked('REQUEST_MAY_HAVE_BEEN_DISPATCHED')
             row['issues']=['ORDER_HTTP_NOT_ATTEMPTED',code if re.fullmatch('[A-Z_]{1,100}',code) else 'ORDER_PREPARATION_FAILED']
+            if isinstance(guard_reason,str) and re.fullmatch('[A-Z_]{1,100}',guard_reason):row['guard_failure']=guard_reason
             self._release_exit_retry(doc,row)
             row['terminal_state']='EXPIRED';self._event(doc,row,'EXPIRED');return deepcopy(row)
 
@@ -575,7 +576,10 @@ class RealOrderCoordinator:
         with phase(self.entry_metrics,identity,'journal_claim'):
             row=self.ledger.begin_submit(binding,identity)
         try:broker_id=self.gateway.submit(row)
-        except OrderNotDispatched as error:return self.ledger.submission_not_attempted(binding,identity,error.code)
+        except OrderNotDispatched as error:
+            reason=getattr(error,'cause_code',None)
+            if reason is None:return self.ledger.submission_not_attempted(binding,identity,error.code)
+            return self.ledger.submission_not_attempted(binding,identity,error.code,guard_reason=reason)
         except Exception:broker_id=None
         if broker_id is not None:
             from real_submission_receipts import fingerprint

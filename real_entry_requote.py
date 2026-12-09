@@ -7,7 +7,7 @@ from datetime import datetime,timedelta
 import re
 from schwab_connection import aware
 
-REVISION=2
+REVISION=3
 
 def intent_for(key,previous=None):
     if previous is None:return key

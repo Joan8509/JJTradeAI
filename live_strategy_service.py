@@ -1162,7 +1162,7 @@ def main() -> int:
     realtime_worker = None
     if not use_polling:
         from bollinger_tick_stream import RealtimeBollingerWorker, RealtimeBollingerStream
-        realtime_worker = RealtimeBollingerWorker(args.database, config.feed, stream_symbols)
+        realtime_worker = RealtimeBollingerWorker(args.database, config.feed, stream_symbols,async_references=True)
     supervisor = ResilientStreamSupervisor(
         stream_factory=lambda: AlpacaPollingBarStream(config, continuity=continuity)
         if use_polling else RealtimeBollingerStream(config, realtime_worker),

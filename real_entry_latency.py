@@ -13,7 +13,7 @@ class EntryLatency:
     def __init__(self,*,limit=64,clock=lambda:datetime.now(timezone.utc)):
         self.limit=limit;self.clock=clock;self._lock=Lock();self._attempts={}
 
-    def record(self,key,stage,started_at,seconds,error):
+    def record(self,key,stage,started_at,seconds,error,*,finished_at=None):
         if not isinstance(key,str) or not 1<=len(key)<=256:return
         # Observability is optional. A heartbeat copying metrics must never
         # make an entry wait; skip this sample instead of joining its mutex.
@@ -23,9 +23,9 @@ class EntryLatency:
                 if len(self._attempts)>=self.limit:self._attempts.pop(next(iter(self._attempts)))
                 self._attempts[key]=dict(stages={})
             measurement=dict(started_at=started_at,
-                finished_at=self.clock().isoformat(),seconds=round(max(0.,seconds),6),error=error)
+                finished_at=finished_at or self.clock().isoformat(),seconds=round(max(0.,seconds),6),error=error)
             stages=self._attempts[key]['stages'];stages[stage]=measurement
-            if stage in ('order_get','order_reconcile','exit_journal','exit_snapshot','exit_check'):
+            if stage in ('order_get','order_reconcile','exit_journal','exit_snapshot','exit_check','exit_calendar','exit_admission','position_quote'):
                 # Keep the longest completed sample across later fast cycles;
                 # the status writer can archive it without I/O on this thread.
                 prior=stages.get(stage+'_max')
@@ -59,7 +59,7 @@ def phase(metrics,key,stage):
     except Exception as failure:
         from schwab_connection import SchwabError
         from real_order_ledger import RealOrderBlocked
-        raw=(getattr(failure,'code',None) if isinstance(failure,SchwabError) else
+        raw=((getattr(failure,'cause_code',None) or getattr(failure,'code',None)) if isinstance(failure,SchwabError) else
             str(failure) if isinstance(failure,RealOrderBlocked) else None)
         error=(raw if isinstance(raw,str) and re.fullmatch('[A-Z_]{1,100}',raw) else
             'LOCAL_PERMISSION_ERROR' if isinstance(failure,PermissionError) else 'ENTRY_PHASE_FAILED')

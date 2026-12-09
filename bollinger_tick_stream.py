@@ -41,7 +41,7 @@ def sqlite_busy(error):
     return isinstance(code, int) and code & 255 in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
 
 
-def record_ingest_revision(database):
+def record_ingest_revision(database,*,async_references=False):
     """Fixed local receipt proving which implementation a worker loaded."""
     path = Path(database).resolve().parent/'trade_review/ingest_runtime/loaded.json'
     temporary = path.with_suffix('.'+str(os.getpid())+'.tmp')
@@ -63,6 +63,8 @@ def record_ingest_revision(database):
             'source_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             'minimum_band_expansion_pct': MINIMUM_BAND_EXPANSION_PCT,
             'reference_recovery_revision': 2,
+            'async_reference_inputs_revision':1 if async_references else 0,
+            'reference_inputs_sha256':hashlib.sha256(Path(__file__).with_name('bollinger_reference_inputs.py').read_bytes()).hexdigest(),
             'reference_recovery_sha256': hashlib.sha256(Path(__file__).with_name('bollinger_reference_recovery.py').read_bytes()).hexdigest(),
             'expansion_source_sha256': hashlib.sha256(Path(__file__).with_name('bollinger_expansion.py').read_bytes()).hexdigest(),
             'detector_source_sha256': hashlib.sha256(Path(__file__).with_name('bollinger_phone_worker.py').read_bytes()).hexdigest(),
@@ -82,6 +84,7 @@ def ingest_timing_snapshot(worker):
         state=worker.state, failed=worker.failed.is_set(),
         max_seconds=dict(worker.max_stage_seconds),
         last_trade_queue_seconds=worker.last_trade_queue_seconds,
+        reference_inputs=(worker.geometry.reference_inputs.status() if getattr(worker.geometry,'reference_inputs',None) is not None else dict(revision=0)),
         bar_storage_revision='ordered_async_bar_storage_v1',
         persistence_depth=worker.persistence.qsize(),
         candle_audit_failures=getattr(worker.publisher.repository,'candle_audit_failures',0),
@@ -235,6 +238,7 @@ class TickGeometry:
         self.reference_windows = {}
         self.breakout_memories = OrderedDict()
         self.strategy_memories = OrderedDict()
+        self.reference_inputs=None;self.reference_epoch=0
 
     def bar_affects_reference(self,bar,candle):
         if bar.timestamp==candle:return True
@@ -253,6 +257,7 @@ class TickGeometry:
     def status(self, state, now):
         self.connected_at = now if state == 'CONECTADO' else None
         self.states.clear()
+        self.reference_epoch+=1
 
     @staticmethod
     def _shape(state,price):
@@ -375,9 +380,16 @@ class TickGeometry:
                 return None, 'DISCONNECTED_OR_STALE'
             if not retain_delayed and not timedelta(0) <= received-stamp <= MAX_TRADE_AGE:
                 return None, 'STALE_AT_RECEIPT'
-            if stamp.astimezone(NY).date() != self.session_key:
+            if stamp.astimezone(NY).date() != self.session_key or (self.reference_inputs is not None and self.session is None):
                 self.session_key = stamp.astimezone(NY).date()
-                self.session = self.calendar.session(self.session_key)
+                if self.reference_inputs is None:self.session = self.calendar.session(self.session_key)
+                else:
+                    ready,self.session=self.reference_inputs.poll('session',(self.session_key,))
+                    if not ready:
+                        # This opening was not evaluated with an official
+                        # calendar. A later price cannot replace its real open.
+                        self.missed_openings.add((symbol,source_candle))
+                        return None,'WAITING_FOR_SESSION_REFERENCE'
             if self.session is None or not self.session.opens_at <= stamp < self.session.closes_at:
                 return None, 'OUTSIDE_SESSION'
             identity = (symbol, message.get('x'), str(message['i']), stamp.date())
@@ -418,31 +430,49 @@ class TickGeometry:
                 else:
                     self.missed_openings.add((symbol,candle))
                     pending.clear()
-            if not references_pending and state['history'] is None and now >= state['retry_at']:
-                state['history'] = self._history(symbol, candle, now)
+            if not references_pending and state['history'] is None and (self.reference_inputs is not None or now >= state['retry_at']):
+                if self.reference_inputs is None:state['history'] = self._history(symbol, candle, now)
+                else:
+                    ready,value=self.reference_inputs.poll('history',(symbol,candle,self.session),
+                        revision=(self.reference_epoch,state.get('reference_revision',0)))
+                    if ready:
+                        state['history']=list(value[0]);self.reference_windows[candle]=value[1]
+                        if len(self.reference_windows)>64:self.reference_windows.pop(next(iter(self.reference_windows)))
                 state['retry_at'] = now+timedelta(seconds=1)
             if 'breakout_firsts' not in state and not references_pending:
                 clock_key=(symbol,candle)
                 if clock_key not in self.breakout_memories or clock_key not in self.strategy_memories:
-                    with closing(sqlite3.connect(Path(self.database).resolve().as_uri()+'?mode=ro',uri=True,timeout=.025)) as db:
-                        key=(self.feed,self.reference_scope,symbol,candle.astimezone(UTC).isoformat())
-                        rows=db.execute('SELECT side,first_at FROM bollinger_breakout_clock '
-                            'WHERE feed=? AND scope=? AND symbol=? AND candle=?',key).fetchall()
-                        complete=db.execute('SELECT side,first_at FROM bollinger_full_strategy_clock '
-                            'WHERE feed=? AND scope=? AND symbol=? AND candle=?',key).fetchall()
-                    self.breakout_memories.setdefault(clock_key,dict(rows))
-                    self.strategy_memories.setdefault(clock_key,dict(complete))
-                    if len(self.breakout_memories)>512:self.breakout_memories.popitem(last=False)
-                    if len(self.strategy_memories)>512:self.strategy_memories.popitem(last=False)
-                state['breakout_firsts']=self.breakout_memories[clock_key]
-                state['strategy_firsts']=self.strategy_memories[clock_key]
-            if not references_pending and state['opening'] is None and now >= state['open_retry_at']:
+                    ready=False
+                    if self.reference_inputs is None:
+                        with closing(sqlite3.connect(Path(self.database).resolve().as_uri()+'?mode=ro',uri=True,timeout=.025)) as db:
+                            key=(self.feed,self.reference_scope,symbol,candle.astimezone(UTC).isoformat())
+                            rows=db.execute('SELECT side,first_at FROM bollinger_breakout_clock '
+                                'WHERE feed=? AND scope=? AND symbol=? AND candle=?',key).fetchall()
+                            complete=db.execute('SELECT side,first_at FROM bollinger_full_strategy_clock '
+                                'WHERE feed=? AND scope=? AND symbol=? AND candle=?',key).fetchall()
+                        ready=True
+                    else:
+                        ready,value=self.reference_inputs.poll('clocks',(symbol,candle),revision=self.reference_epoch)
+                        if ready:rows,complete=value
+                    if ready:
+                        self.breakout_memories.setdefault(clock_key,dict(rows))
+                        self.strategy_memories.setdefault(clock_key,dict(complete))
+                        if len(self.breakout_memories)>512:self.breakout_memories.popitem(last=False)
+                        if len(self.strategy_memories)>512:self.strategy_memories.popitem(last=False)
+                if clock_key in self.breakout_memories and clock_key in self.strategy_memories:
+                    state['breakout_firsts']=self.breakout_memories[clock_key]
+                    state['strategy_firsts']=self.strategy_memories[clock_key]
+            if not references_pending and state['opening'] is None and (self.reference_inputs is not None or now >= state['open_retry_at']):
                 # Mid-candle startup/reconnection: recover the real opening
                 # from the completed FIRST minute, never the first price seen.
-                first = self.store.load_frame(symbol=symbol, provider='ALPACA', feed=self.feed,
-                                             start=candle, end=candle)
-                if now >= candle+timedelta(minutes=1) and not first.empty:
-                    state['opening'] = float(first.iloc[0].open)
+                if self.reference_inputs is None:
+                    first = self.store.load_frame(symbol=symbol, provider='ALPACA', feed=self.feed,
+                                                 start=candle, end=candle)
+                    if now >= candle+timedelta(minutes=1) and not first.empty:state['opening'] = float(first.iloc[0].open)
+                elif now >= candle+timedelta(minutes=1):
+                    ready,value=self.reference_inputs.poll('opening',(symbol,candle),
+                        revision=(self.reference_epoch,state.get('reference_revision',0)))
+                    if ready:state['opening']=value
                 state['open_retry_at'] = now+timedelta(seconds=1)
             signal = None
             geometry = None
@@ -454,6 +484,8 @@ class TickGeometry:
                 reason = 'WAITING_FOR_REFERENCE_STORAGE'
             elif state['opening'] is None or state['history'] is None:
                 reason = 'WAITING_FOR_OPEN_OR_HISTORY'
+            elif 'breakout_firsts' not in state or 'strategy_firsts' not in state:
+                reason = 'WAITING_FOR_BREAKOUT_CLOCK'
             else:
                 # Replay only observations actually received in this continuous,
                 # ordered stream. Source times, never replay time, own the clock.
@@ -621,9 +653,13 @@ class TickPublisher:
 
 class RealtimeBollingerWorker:
     """Bounded fast ingest plus an independent ordered analysis queue."""
-    def __init__(self, database, feed, symbols):
+    def __init__(self, database, feed, symbols,*,async_references=False):
         self.repository = TickRepository(database)
         self.geometry = TickGeometry(database, feed)
+        if async_references:
+            from bollinger_reference_inputs import ReferenceInputs,ReferenceReader
+            self.geometry.reference_inputs=ReferenceInputs(ReferenceReader(database,feed,self.geometry.reference_scope))
+            self.geometry.reference_inputs.poll('session',(datetime.now(NY).date(),))
         self.feed, self.symbols = feed, tuple(symbols)
         self.queue, self.analysis = Queue(maxsize=4096), Queue(maxsize=2048)
         self.persistence=Queue(maxsize=2048)
@@ -643,7 +679,7 @@ class RealtimeBollingerWorker:
                         Thread(target=self._analyze, name='bar-analysis', daemon=True),
                         Thread(target=self._timings, name='ingest-timings', daemon=True),
                         Thread(target=self._persist, name='official-bar-storage', daemon=True)]
-        record_ingest_revision(database)
+        record_ingest_revision(database,async_references=async_references)
         for thread in self.threads:
             thread.start()
 
@@ -804,6 +840,7 @@ class RealtimeBollingerWorker:
                         if not pending:self.pending_bars.pop(bar.symbol,None)
                         state=self.geometry.states.get(bar.symbol)
                         if state and self.geometry.bar_affects_reference(bar,state['candle']):
+                            state['reference_revision']=state.get('reference_revision',0)+1
                             if bar.timestamp < state['candle']:
                                 state['history']=None
                                 state['retry_at']=datetime.now(UTC)
@@ -878,6 +915,7 @@ class RealtimeBollingerWorker:
         self.finished.set()
         for thread in self.threads:
             thread.join(timeout=5)
+        if self.geometry.reference_inputs is not None:self.geometry.reference_inputs.close()
         self.publisher.close()
 
 

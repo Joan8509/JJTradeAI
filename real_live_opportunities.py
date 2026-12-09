@@ -3,7 +3,7 @@ from datetime import datetime,timedelta,timezone
 from hashlib import sha256
 import json,re
 import time
-from threading import Lock
+from threading import Lock,local
 from collections import deque
 
 from real_trade_preparation import RealPreparationSession
@@ -75,6 +75,7 @@ class RealOpportunities:
         from position_quote_watch import PositionQuoteWatch
         self.position_watch=PositionQuoteWatch(clock=clock,monotonic=monotonic,recorder=evidence_recorder)
         self._position_watch_failures=0
+        self._signal_diagnostic=local()
 
     def _watch_position(self,*args,**kwargs):
         try:self.position_watch.event(*args,**kwargs)
@@ -381,12 +382,20 @@ class RealOpportunities:
             source_at=aware(datetime.fromisoformat(latest['source_timestamp'])),session_close=end,target=row['target'])
 
     def signal_current(self,key):
+        self._signal_diagnostic.value=(key,'LIVE_ENTRY_SIGNAL_NOT_CURRENT')
         symbol=self._signals.get(key)
         if symbol is None:return False
         try:
             state,tick,_=self._entry_signal(symbol)
             return signal_identity(tick,datetime.fromisoformat(state['detector_first_at']))==key
-        except Exception:return False
+        except Exception as error:
+            code=getattr(error,'code',None) or str(error)
+            if code in ENTRY_ERROR_CODES:self._signal_diagnostic.value=(key,code)
+            return False
+
+    def signal_failure_code(self,key):
+        saved,code=getattr(self._signal_diagnostic,'value',(None,None))
+        return code if saved==key else 'LIVE_ENTRY_SIGNAL_NOT_CURRENT'
 
     def quote_contract(self,symbol):
         started=self._monotonic();started_at=aware(self.clock()).isoformat()
@@ -405,7 +414,8 @@ class RealOpportunities:
         match=re.fullmatch(r'([A-Z0-9.]{1,8}) *\d{6}([CP])\d{8}',symbol)
         if not match:raise ValueError('LIVE_OPTION_IDENTITY_INVALID')
         market=self.market.get_position_chain(match[1],'CALL' if match[2]=='C' else 'PUT',symbol,now,force=True)
-        contract=next(c for c in market.chain.contracts if c.snapshot.symbol==symbol)
+        contract=next((c for c in market.chain.contracts if c.snapshot.symbol==symbol),None)
+        if contract is None:raise ValueError('LIVE_POSITION_CONTRACT_NOT_RETURNED')
         contract.validate_identity();self._quotes[symbol]=contract
         if self.evidence_recorder is not None:
             try:self.evidence_recorder.publish((contract,),phase='POSITION_QUOTE',symbol=match[1],spot=market.chain.underlying_price)

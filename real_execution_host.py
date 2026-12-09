@@ -71,6 +71,8 @@ class RealExecutionHost:
         if not worker.get('entries_current'):blockers=list(blockers)+['LIVE_ENTRY_MONITOR_NOT_CURRENT']
         if worker.get('orders_current') is False:blockers=list(blockers)+['LIVE_ORDER_MONITOR_NOT_CURRENT']
         if worker.get('external_closes_current') is False:blockers=list(blockers)+['LIVE_EXTERNAL_CLOSE_MONITOR_NOT_CURRENT']
+        if worker.get('position_quotes_current') is False:blockers=list(blockers)+['LIVE_POSITION_QUOTES_UNAVAILABLE']
+        if worker.get('exit_calendar_current') is False:blockers=list(blockers)+['LIVE_EXIT_CALENDAR_NOT_CURRENT']
         if self.deployment_hold:blockers=list(blockers)+['LIVE_DEPLOYMENT_VALIDATION_IN_PROGRESS']
         market_current=self._market_authorization_current()
         if not market_current:blockers=list(blockers)+[self._market_authorization_blocker()]
@@ -169,6 +171,8 @@ class RealExecutionHost:
             except Exception:value['budget']=None
         if self.worker and self.worker.preparation is not None:
             value['entry_preparation']=self.worker.preparation.status()
+        if self.worker and self.worker.position_prices is not None:
+            value['owned_position_quotes']=self.worker.position_prices.status()
         value['protocol_error']=self.protocol_error
         value['diagnostic_shape']=self.diagnostic_shape
         if self.capital and self.capital.account:
@@ -249,6 +253,7 @@ class RealExecutionHost:
             exit_session_provider=__import__('real_live_control').exit_official_session,entry_quote_provider=provider.entry_contract,
             entry_cost=guard.estimated_cost,submission_receipts=RealSubmissionReceipts())
         execution.exit_admission=guard.exit_permitted
+        execution.exit_admission_rows=guard.exit_permitted
         execution.entry_requote_enabled=True
         def requote_scope(request):
             plan=self.queue.read_current(context.binding)
@@ -300,6 +305,14 @@ class RealExecutionHost:
             signal_symbols=BoundedSignalHints(DEFAULT_MARKET_DATABASE))
         self.worker.commands=commands.process_commands
         self.worker.diagnostics=provider.process_diagnostic
+        from real_exit_inputs import ExitCalendar,OwnedPositionPrices,OfficialExitSessionReader
+        calendar=ExitCalendar(OfficialExitSessionReader(),clock=self.clock)
+        prices=OwnedPositionPrices(self.ledger,self.binding,provider.quote_contract,clock=self.clock)
+        prices.metrics=execution.entry_metrics
+        execution.exit_session_provider=calendar.session
+        execution.quote_contract=prices.current
+        self.worker.exit_calendar=calendar;self.worker.position_prices=prices
+        prices.notify=self.worker._exit_wake.set
         from real_broker_target import BrokerProfitTargets
         target_preview=SchwabPreviewClient(context,wire_format=wire)
         target_preview.prepare_transport()

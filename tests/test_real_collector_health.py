@@ -40,6 +40,50 @@ class CollectorHealthTests(TestCase):
         self.assertTrue(self.health.status()['current'])
         self.assertEqual(self.health.status()['sample_age'],1)
         self.mono+=2.001;self.health.sample();self.assertFalse(self.health.status()['current'])
+
+    def test_busy_reader_reuses_rolled_back_connection_and_reads_new_state_after_unlock(self):
+        with TemporaryDirectory() as directory:
+            path=Path(directory)/'state.db';reader=StreamHealthReader()
+            try:
+                with closing(sqlite3.connect(path)) as writer:
+                    writer.execute('CREATE TABLE bollinger_tick_runtime(id PRIMARY KEY,state,heartbeat,feed)')
+                    writer.execute('INSERT INTO bollinger_tick_runtime VALUES(1,?,?,?)',('CONECTADO',self.now.isoformat(),'iex'));writer.commit()
+                    self.assertEqual(reader(path)['state'],'CONECTADO');connection=reader._local.db
+                    writer.execute('BEGIN EXCLUSIVE')
+                    with self.assertRaises(sqlite3.OperationalError):reader(path)
+                    self.assertIs(reader._local.db,connection);self.assertFalse(connection.in_transaction)
+                    writer.execute("UPDATE bollinger_tick_runtime SET state='ERROR'");writer.commit()
+                    self.assertEqual(reader(path)['state'],'ERROR');self.assertIs(reader._local.db,connection)
+                    self.assertFalse(connection.in_transaction)
+            finally:reader.close()
+
+    def test_interrupted_reader_keeps_connection_but_never_returns_previous_result(self):
+        with TemporaryDirectory() as directory:
+            path=Path(directory)/'state.db';path.touch();info=path.resolve().stat()
+            reader=StreamHealthReader();db=Mock();reader._local.db=db
+            reader._local.identity=(str(path.resolve()),info.st_dev,info.st_ino)
+            interrupted=sqlite3.OperationalError('interrupted');interrupted.sqlite_errorcode=9
+            def execute(sql):
+                if sql.startswith('SELECT'):raise interrupted
+                return Mock()
+            db.execute.side_effect=execute
+            try:
+                with self.assertRaises(sqlite3.OperationalError):reader(path)
+                self.assertIs(reader._local.db,db);db.close.assert_not_called();db.rollback.assert_called_once()
+                self.assertEqual(db.set_progress_handler.call_args.args,(None,0))
+                db.execute.side_effect=None;db.execute.return_value.fetchone.return_value=('ERROR',self.now.isoformat(),'iex')
+                self.assertEqual(reader(path)['state'],'ERROR')
+            finally:reader.close()
+
+    def test_unusable_reader_closes_connection_instead_of_reusing_failed_state(self):
+        with TemporaryDirectory() as directory:
+            path=Path(directory)/'state.db';path.touch();info=path.resolve().stat()
+            reader=StreamHealthReader();db=Mock();reader._local.db=db
+            reader._local.identity=(str(path.resolve()),info.st_dev,info.st_ino)
+            error=sqlite3.OperationalError('schema missing');error.sqlite_errorcode=1
+            db.execute.side_effect=error
+            with self.assertRaises(sqlite3.OperationalError):reader(path)
+            self.assertIsNone(reader._local.db);db.close.assert_called_once()
     def test_future_stale_disconnected_or_wrong_feed_cannot_show_ready(self):
         for changes in (dict(heartbeat=(self.now+timedelta(seconds=1)).isoformat()),
             dict(heartbeat=(self.now-timedelta(seconds=4)).isoformat()),dict(state='ERROR'),dict(feed='sip')):
@@ -63,7 +107,7 @@ class CollectorHealthTests(TestCase):
             health.start();self.assertTrue(entered.wait(2));self.assertTrue(backup.wait(2))
             deadline=time.monotonic()+1
             while not health.status()['current'] and time.monotonic()<deadline:time.sleep(.01)
-            self.assertTrue(health.status()['current']);self.assertEqual(health.status()['revision'],3)
+            self.assertTrue(health.status()['current']);self.assertEqual(health.status()['revision'],4)
             self.now+=timedelta(seconds=4)
             self.assertFalse(health.status()['current'])  # No new source heartbeat was invented.
         finally:release.set();health.close()
