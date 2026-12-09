@@ -2,10 +2,13 @@
 
 ## Guardado solicitado - 9 de diciembre de 2026
 
-El usuario solicita publicar en GitHub las mejoras terminadas del detector y
-del ejecutor REAL. Seleccion explicita de codigo, pruebas y documentacion
-tecnica. Publicacion aun pendiente de commit, push y comprobacion del SHA
-remoto. Los 79 documentos historicos locales ajenos a esta entrega se conservan.
+Publicado el codigo en `main`: `35ed9e21b2ad95013fb3e0282d65e3f0a86c9161`.
+SHA remoto comprobado igual mediante consulta directa el 2026-12-09T16:01:31.673273-05:00.
+26 archivos de codigo, pruebas y documentacion tecnica. Las fuentes coinciden
+con las 979 pruebas previas; esta publicacion no ejecuta una suite nueva.
+Los 79 documentos historicos locales ajenos a la entrega se conservan intactos.
+Este recibo documental se guarda en el commit posterior al de codigo.
+No se reiniciaron servicios, activaron compras ni enviaron mensajes por guardar.
 
 La continuidad operativa detallada y sus evidencias permanecen en la VPS:
 `docs/SESSION_STATE_2026-12-09.md` y

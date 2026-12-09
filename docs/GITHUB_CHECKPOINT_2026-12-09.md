@@ -1,7 +1,9 @@
 # Checkpoint del 9 de diciembre de 2026
 
-Guardado solicitado por el usuario. Publicacion pendiente de comprobar el SHA
-remoto; no asumir que existe un commit solo por este documento.
+Guardado solicitado por el usuario y publicado en `main`.
+Codigo: `35ed9e21b2ad95013fb3e0282d65e3f0a86c9161` (26 archivos).
+SHA remoto comprobado igual por consulta directa el 2026-12-09T16:01:31.673273-05:00.
+Esta confirmacion se conserva en el commit documental posterior al de codigo.
 
 Incluye referencias asincronas acotadas del detector, apertura oficial con clave
 UTC, agenda REAL desde publicacion atomica, recuperacion dentro del plazo original,
