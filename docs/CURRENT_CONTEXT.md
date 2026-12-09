@@ -2,7 +2,8 @@
 
 Actualizado 2026-12-08T20:30:19-05:00. Usuario solicita guardar las ultimas mejoras en GitHub.
 Codigo, pruebas y documentacion revisados; 793 pruebas de 60 modulos aprobadas en 138.14 segundos.
-Publicacion PENDIENTE hasta comprobar SHA remoto. Detalle en
+Codigo publicado en main: e59558cc84bb68977abec18d7119c1cb5054212f. SHA remoto comprobado
+2026-12-09 06:00 ET. El recibo documental se guarda despues. Detalle en
 [GITHUB_CHECKPOINT_2026-12-08.md](GITHUB_CHECKPOINT_2026-12-08.md).
 Contexto operativo completo previo y diarios conservados localmente en
 exports/trade_review/2026-12-08_github_checkpoint/CURRENT_CONTEXT.before.md y
@@ -85,5 +86,7 @@ contrato suscripcion de pago. Datos TC2000NasdaqBasic/prepost eIEX no son identi
 Credenciales, cuentas, trades, bases/DPAPI, configuracion privada y diarios
 fuera deGit.79documentos historicos locales fuera de la seleccion, preservados.
 Guardado NO reinicia servicios, arma colas, envia ordenes o prueba Telegram.
-Siguiente: completar push y cotejar HEAD con refs/heads/main remoto. Antes de
+Siguiente: conservar recibo de publicacion y medir proxima operacion autorizada. Antes de
 afirmar funcionamiento actual volver a comprobar proceso/heartbeat/conexion.
+
+Publicacion comprobada 2026-12-09T06:01:33-05:00. Sin reinicios ni cambios operativos por guardar.

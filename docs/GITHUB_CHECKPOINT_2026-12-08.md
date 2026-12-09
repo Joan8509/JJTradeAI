@@ -29,3 +29,13 @@ No reinicios, compras/ventas/cancelaciones, mensajes ni cambios de cola para
 guardar. La comprobacion20:00ET en CURRENT es historica, no garantia futura.
 
 Publicacion pendiente hasta verificar HEAD igual a refs/heads/main remoto.
+
+## Publicacion del codigo verificada
+
+2026-12-09T06:01:33-05:00: commit e59558cc84bb68977abec18d7119c1cb5054212f publicado en main. Consulta directa
+de refs/heads/main coincide con HEAD local.140archivos;793pruebas aprobadas.
+Revision final solo elimino una linea vacia deEOF en test_real_command_isolation;
+sus5pruebas repetidas correctas0.315s, sin cambio de logica.
+Indice exacto ydiffcheck correctos;escaneo del contenido Git sin hallazgos.
+Credenciales/datosprivados excluidos. Este recibo documental se guarda
+en commit posterior, sin reinicios, ordenes, mensajes o rearmados.
