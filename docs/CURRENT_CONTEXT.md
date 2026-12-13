@@ -8,8 +8,9 @@ seleccionados. El contexto operativo completo previo se conserva localmente en
 exports/trade_review/2026-12-13_github_checkpoint/CURRENT_CONTEXT.before_publication.md.
 Los diarios SESSION_STATE y evidencias privadas no se publican.
 Validacion de publicacion:1207pruebasOK233.485s el13dic08:47:18ET, compilacion y
-hashes de fuentes estables;52archivos seleccionados. Commit/push aun pendientes
-en esta preparacion. Confirmacion final en GITHUB_CHECKPOINT_2026-12-13.md.
+hashes de fuentes estables;52archivos seleccionados. Codigo c46eef3861a2cf8102c4dbd08c12f79910cd611f
+publicado enmain, SHA remoto comprobado igual el13dic08:57:59ET. Confirmacion
+en GITHUB_CHECKPOINT_2026-12-13.md; recibo se guarda en commit documental posterior.
 
 ## Estrategia BBV vigente y alcance autorizado
 

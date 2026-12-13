@@ -1,7 +1,9 @@
 # Checkpoint del 13 de diciembre de 2026
 
-Guardado en GitHub solicitado por el usuario. Fuentes seleccionadas y validadas;
-publicacion pendiente de crear el commit y verificar el SHA remoto.
+Guardado solicitado por el usuario y publicado en `main`.
+Codigo: `c46eef3861a2cf8102c4dbd08c12f79910cd611f` (52 archivos).
+SHA remoto confirmado igual por consulta directa el13dic08:57:59ET.
+Esta confirmacion queda en el commit documental posterior al de codigo.
 
 Incluye claims durables conjuntos de entrada/salida, recuperacion de cotizacion
 del contrato exacto, ritmo no bloqueante de busqueda y transporte compartido.
