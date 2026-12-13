@@ -23,7 +23,7 @@ ENTRY_ERROR_CODES=frozenset({
     'LIVE_SETTLED_CASH_INSUFFICIENT','LIVE_COMPANY_ALREADY_HELD','LIVE_ACCOUNT_NOT_CURRENT',
     'LIVE_ENTRY_COST_NOT_CURRENT','OPTION_QUOTE_NOT_CURRENT','OPTION_IDENTITY_INVALID',
     'ENTRY_SPREAD_EXCEEDS_MAX','ENTRY_OUTSIDE_OPTIMAL_PREMIUM','OPTION_INCREMENT_NOT_VERIFIED',
-    'ENTRY_BREAKOUT_TOO_SMALL','ENTRY_QUALITY_GEOMETRY_INVALID'})
+    'ENTRY_BREAKOUT_TOO_SMALL','ENTRY_BREAKOUT_TOO_EXTENDED','ENTRY_QUALITY_GEOMETRY_INVALID'})
 
 
 def signal_identity(tick,first):
@@ -50,7 +50,7 @@ class RealOpportunities:
     itm_preference_revision=1
     diagnostic_nonblocking_revision=1
 
-    def __init__(self,market,capital,*,clock=lambda:datetime.now(timezone.utc),signal_reader=None,monotonic=time.monotonic,evidence_recorder=None,quick_funding_precheck=False,allow_next_expiration=False,reuse_expiration_response=False,post_opening_min_exposure_pct=None,defer_contract_diagnostics=False):
+    def __init__(self,market,capital,*,clock=lambda:datetime.now(timezone.utc),signal_reader=None,monotonic=time.monotonic,evidence_recorder=None,quick_funding_precheck=False,allow_next_expiration=False,reuse_expiration_response=False,post_opening_min_exposure_pct=None,maximum_exposure_pct=None,defer_contract_diagnostics=False):
         self.market=market;self.capital=capital;self.clock=clock
         self.quick_funding_precheck=quick_funding_precheck is True
         self.allow_next_expiration=allow_next_expiration is True
@@ -58,6 +58,10 @@ class RealOpportunities:
         from real_entry_quality import minimum_pct
         self.post_opening_min_exposure_pct=(None if post_opening_min_exposure_pct is None
             else minimum_pct(post_opening_min_exposure_pct))
+        self.maximum_exposure_pct=None if maximum_exposure_pct is None else minimum_pct(maximum_exposure_pct)
+        if self.maximum_exposure_pct is not None and (self.post_opening_min_exposure_pct is None
+                or self.maximum_exposure_pct<self.post_opening_min_exposure_pct):
+            raise ValueError('ENTRY_QUALITY_CONFIGURATION_INVALID')
         if signal_reader is None:
             from real_entry_state import RealEntryStateReader
             from market_store import DEFAULT_MARKET_DATABASE
@@ -76,6 +80,8 @@ class RealOpportunities:
         self.position_watch=PositionQuoteWatch(clock=clock,monotonic=monotonic,recorder=evidence_recorder)
         self._position_watch_failures=0
         self._signal_diagnostic=local()
+        self.search_pacing=None
+        self.exact_recovery_quotes=False
 
     def _watch_position(self,*args,**kwargs):
         try:self.position_watch.event(*args,**kwargs)
@@ -106,14 +112,14 @@ class RealOpportunities:
         state,tick,deadline=self.reader._signal(symbol)
         if self.post_opening_min_exposure_pct is not None:
             from real_entry_quality import measure
-            decision=measure(tick,self.post_opening_min_exposure_pct)
+            decision=measure(tick,self.post_opening_min_exposure_pct,maximum=self.maximum_exposure_pct)
             # Optional diagnostics never hold a trading check for the heartbeat.
             if self._timing_lock.acquire(blocking=False):
                 try:
                     if symbol not in self._quality and len(self._quality)>=30:self._quality.pop(next(iter(self._quality)))
                     self._quality[symbol]=dict(decision,source_at=tick.get('source_timestamp'))
                 finally:self._timing_lock.release()
-            if not decision['passes']:raise ValueError('ENTRY_BREAKOUT_TOO_SMALL')
+            if not decision['passes']:raise ValueError(decision['rejection_code'])
         return state,tick,deadline
 
     def timing_status(self):
@@ -136,6 +142,9 @@ class RealOpportunities:
         except Exception as error:
             raw=getattr(error,'code',None) or str(error)
             error_code=raw if isinstance(raw,str) and raw in ENTRY_ERROR_CODES else 'LIVE_OPPORTUNITY_UNAVAILABLE'
+            if (self.search_pacing is not None and not row.get('_entry_retry_contract') and details.get('signal_key')
+                    and error_code in ('NO_ELIGIBLE_EXPIRATION_OR_RANGE','LIVE_SETTLED_CASH_INSUFFICIENT')):
+                self.search_pacing.unavailable((row['symbol'],details['signal_key'],row['quantity']))
             outcome='UNAVAILABLE';raise
         finally:
             ended=self._monotonic();seconds[phase]=seconds.get(phase,0.)+max(0.,ended-mark)
@@ -274,6 +283,8 @@ class RealOpportunities:
         advance('funding',signal_key=original,first_signal_at=state['detector_first_at'],
             observed_source_at=tick.get('source_timestamp'),observed_received_at=tick.get('received_at'),
             observed_checked_at=tick.get('checked_at'))
+        if (self.search_pacing is not None and expiration is None and not row.get('_entry_retry_contract')
+                and not self.search_pacing.due((row['symbol'],original,row['quantity']))):return None
         from price_ranges import optimal_option_premium
         # Impossible even before fees: avoid a slow chain request that can hold
         # up the other companies in this entry turn. Final admission is unchanged.
@@ -285,8 +296,14 @@ class RealOpportunities:
         advance('contract_search')
         selection=(dict(expiration=expiration,allow_next_expiration=True) if self.allow_next_expiration else {})
         reused=(prefetched is not None and prefetched_received is not None and 0<=self._monotonic()-prefetched_received<1)
-        market=(prefetched if reused else self.market.get_catalog_chain(row['symbol'],side,aware(self.clock()),
-            **(selection if expiration is not None else {})))
+        if self.exact_recovery_quotes and row.get('_entry_retry_contract'):
+            # One already-authorized recovery pins an exact contract. The
+            # selected quote retains the complete calendar/strike inventory;
+            # normal eligibility, preview and fresh signal checks still run.
+            market=self.market.get_entry_chain(row['symbol'],side,row['_entry_retry_contract'],aware(self.clock()),force=False)
+        else:
+            market=(prefetched if reused else self.market.get_catalog_chain(row['symbol'],side,aware(self.clock()),
+                **(selection if expiration is not None else {})))
         market_received=self._monotonic() if self.reuse_expiration_response else None
         advance('selection_and_revalidation',contract_response_reused=reused)
         state,tick,deadline=self._entry_signal(row['symbol']);now=aware(self.clock())

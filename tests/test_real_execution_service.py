@@ -103,6 +103,7 @@ class RealExecutionCycleTests(TestCase):
         # Simulate losing volatile drafts and reconstructing the journal reader.
         self.service._drafts={}
         self.service.ledger=RealOrderLedger(lambda:self.vault,lambda:self.now)
+        self.coordinator.ledger=self.service.ledger
         new_close=self.service.poll()[-1]
         self.assertEqual(new_close['instruction'],'SELL_TO_CLOSE')
         self.assertEqual(new_close['limit'],'0.9')

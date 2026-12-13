@@ -38,6 +38,8 @@ class RealExecutionService:
         self._drafts={}
         self._entry_signals={}
         self._active_entry_submissions=set()
+        self.entry_atomic_claim_enabled=False
+        self._entry_claims={}
         self._active_exit_submissions={}
         self._target_permits={}
         self._exit_retry_permits={}
@@ -53,6 +55,7 @@ class RealExecutionService:
         self.exit_observations={}
         self.entry_metrics=None
         self.entry_requote_enabled=False
+        self.exit_atomic_claim_enabled=False
         self.entry_requote_scope=lambda row:True
         self._entry_quote_checks={}
         self._working_entry_rows=()
@@ -124,6 +127,26 @@ class RealExecutionService:
             draft.limit,draft.expires_at,draft.price_validation)
         try:return self.coordinator.submit(self.binding,identity)
         finally:self._active_exit_submissions.pop(identity,None)
+
+    def _prepare_submit_owned_exit(self,draft,arguments,retry_proof):
+        registered=[]
+        def register(row):
+            identity=row['id'];registered.append(identity)
+            self._drafts[identity]=draft
+            self._active_exit_submissions[identity]=(row['parent_id'],draft.contract,draft.quantity,
+                draft.limit,draft.expires_at,draft.price_validation)
+            if retry_proof is not None:self._exit_retry_permits[identity]=dict(retry_proof)
+        prepared=False
+        try:
+            with phase(self.entry_metrics,arguments['parent_id'],'exit_prepare_claim'):
+                claim=self.ledger.prepare_exit_submission(self.binding,register=register,**arguments)
+            prepared=True;row=claim.snapshot()
+            return self.coordinator.submit(self.binding,row['id'],prepared_claim=claim)
+        finally:
+            for identity in registered:
+                self._active_exit_submissions.pop(identity,None)
+                if not prepared:
+                    self._drafts.pop(identity,None);self._exit_retry_permits.pop(identity,None)
 
     @staticmethod
     def _expired_unsent_exit(row,buy):
@@ -235,8 +258,13 @@ class RealExecutionService:
                 try:self.entry_metrics.bind_request(row['id'],signal_key)
                 except Exception:pass
             self._active_entry_submissions.add(row['id'])
-            try:return self.coordinator.submit(self.binding,row['id'])
-            finally:self._active_entry_submissions.discard(row['id'])
+            try:
+                claim=self._entry_claims.pop(row['id'],None)
+                if claim is not None:return self.coordinator.submit(self.binding,row['id'],prepared_claim=claim)
+                return self.coordinator.submit(self.binding,row['id'])
+            finally:
+                self._active_entry_submissions.discard(row['id'])
+                self._entry_claims.pop(row['id'],None)
 
     def _prepare_entry(self, *, signal_key, draft, first_signal_at, source_at, session_close, target,entry_retry_of=None):
         now=aware(self.clock());first=aware(first_signal_at);source=aware(source_at)
@@ -258,12 +286,27 @@ class RealExecutionService:
         current=builder(contract,instruction='BUY_TO_OPEN',quantity=draft.quantity,
             now=now,valid_until=deadline)
         from real_entry_requote import intent_for
-        row=self.ledger.prepare(self.binding,intent=intent_for(signal_key,entry_retry_of),contract=current.contract,
+        arguments=dict(intent=intent_for(signal_key,entry_retry_of),contract=current.contract,
             instruction=current.instruction,quantity=current.quantity,limit=current.limit,
             expires_at=deadline,price_increment=contract.price_increment,enforce_symbol_exposure=True,
             exit_plan=dict(target=target,stop='20',session_close=end.isoformat()),price_validation=current.price_validation,
             estimated_cost=self.entry_cost(current),entry_signal=dict(key=signal_key,first_at=first.isoformat()),entry_retry_of=entry_retry_of,
             require_no_external_close_hold=True)
+        if self.entry_atomic_claim_enabled:
+            registered=[]
+            def register(row):
+                self._drafts[row['id']]=current;self._entry_signals[row['id']]=signal_key
+                self._active_entry_submissions.add(row['id']);registered.append(row['id'])
+            try:
+                with phase(self.entry_metrics,signal_key,'journal_prepare_claim'):
+                    claim=self.ledger.prepare_submission(self.binding,register=register,**arguments)
+                row=claim.snapshot();self._entry_claims[row['id']]=claim
+            except Exception:
+                for identity in registered:
+                    self._active_entry_submissions.discard(identity)
+                    self._drafts.pop(identity,None);self._entry_signals.pop(identity,None)
+                raise
+        else:row=self.ledger.prepare(self.binding,**arguments)
         return row,current
 
     def poll(self):
@@ -518,13 +561,17 @@ class RealExecutionService:
         else:
             limit=bid if reason!='TARGET' else price_on_tick(cost*(1+decimal(plan['target'])/100),contract.price_increment,up=True)
             draft=prepare_option_limit(contract,instruction='SELL_TO_CLOSE',quantity=quantity,now=now,valid_until=until,close_limit=limit)
-        row=self.ledger.prepare(self.binding,intent=buy['id']+':EXIT:'+str(len(children)),
+        arguments=dict(intent=buy['id']+':EXIT:'+str(len(children)),
             contract=draft.contract,instruction=draft.instruction,quantity=quantity,limit=draft.limit,
             price_increment=contract.price_increment,expires_at=draft.expires_at,parent_id=buy['id'],price_validation=draft.price_validation,
             exit_retry_proof=retry_proof)
-        self._drafts[row['id']]=draft
-        if retry_proof is not None:self._exit_retry_permits[row['id']]=dict(retry_proof)
-        result=self._submit_owned_exit(row,draft)
+        if self.exit_atomic_claim_enabled:
+            result=self._prepare_submit_owned_exit(draft,arguments,retry_proof)
+        else:
+            row=self.ledger.prepare(self.binding,**arguments)
+            self._drafts[row['id']]=draft
+            if retry_proof is not None:self._exit_retry_permits[row['id']]=dict(retry_proof)
+            result=self._submit_owned_exit(row,draft)
         self.exit_observations[buy['contract']].update(state='EXIT_ORDER_'+result['state'],limit=result['limit'])
         if result['state']=='EXPIRED' and 'ORDER_HTTP_NOT_ATTEMPTED' in result.get('issues',[]):
             self.exit_observations[buy['contract']].update(state='LIVE_EXIT_NOT_DISPATCHED')

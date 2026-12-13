@@ -1,5 +1,27 @@
 # Envio y recuperacion de salidas REAL
 
+## Reserva de cierre y envio en una escritura
+
+11Dic2026: exit_atomic_claim_enabled activa en fabrica REAL una transaccion que
+prepara y marca SUBMITTING el cierre propio con padre. Conserva ambos eventos,
+cantidad disponible global y del padre, reservas, contratos, vencimiento y
+validacion de rechazos/recuperacion. Un hold manual del padre impide reservar.
+Un objetivo nativo BROKER_TARGET sigue la ruta anterior.
+
+Solo despues del guardado cifrado durable se emite PreparedExitClaim, ticket
+efimero distinto del de compra ligado a ledger/cuenta/solicitud. Solo se consume
+una vez. No puede adoptar una fila existente ni sobrevivir a un reinicio.
+La propiedad local se instala antes de publicar y se limpia si falla guardado.
+Si la concesion local deniega antes de invocar el gateway, se guarda prueba de
+noHTTP; incertidumbre despues de invocarlo sigue sin autorizar otro envio.
+Dos guardas frescas antes/despuesOAuth siguen leyendo el diario actual.
+
+Se elimina una escritura durable del despacho, sin ampliar vigencia de Bid,
+stop20, piso5/escalones, prioridadSTOP, cantidad ni recuperacion UNICA existente.
+exit_prepare_claim se mide mediante el escritor asincrono ya existente;
+exit_atomic_claim_revision1 informa carga. Pruebas/carga/efecto medido solo en
+CURRENT_CONTEXT/diario, nunca asumir mejora futura de precio desde pruebas.
+
 7 de diciembre de 2026. Se reduce el trabajo entre una salida activada y su
 envio, y la espera tras un intento que vence localmente sin HTTP. Esto conserva
 los objetivos, la ganancia escalonada, el stop20%, las cantidades y el cierre

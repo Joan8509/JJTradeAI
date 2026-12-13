@@ -23,6 +23,12 @@ class HostIntegrationTests(TestCase):
     def test_complete_selected_company_cycle_through_real_serializers_and_broker_adapters(self):
         self.complete_cycle()
 
+    def test_atomic_entry_keeps_complete_real_serializer_buy_fill_and_sell_cycle(self):
+        self.complete_cycle(atomic=True)
+
+    def test_atomic_entry_next_expiry_and_quality_retraction_still_block_before_http(self):
+        self.complete_cycle(next_expiry=True,reuse_quotes=True,quality=True,retract_during_oauth=True,atomic=True)
+
     def test_next_expiry_survives_preview_final_admission_and_exit(self):
         self.complete_cycle(next_expiry=True)
 
@@ -35,7 +41,13 @@ class HostIntegrationTests(TestCase):
     def test_quality_retraction_after_oauth_blocks_http_without_changing_signal(self):
         self.complete_cycle(quality=True,retract_during_oauth=True)
 
-    def complete_cycle(self,*,next_expiry=False,reuse_quotes=False,quality=False,retract_during_oauth=False):
+    def test_proximity_cap_preserves_atomic_buy_fill_and_exit(self):
+        self.complete_cycle(quality=True,proximity=True,atomic=True)
+
+    def test_proximity_extension_during_oauth_blocks_order_http(self):
+        self.complete_cycle(quality=True,proximity=True,retract_during_oauth=True,atomic=True)
+
+    def complete_cycle(self,*,next_expiry=False,reuse_quotes=False,quality=False,proximity=False,retract_during_oauth=False,atomic=False):
         fixture=preparation.RealPreparationTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
         now=fixture.h.f.now;context=fixture.reader.preview_context(fixture.reference)
         context.oauth.access.return_value='SYNTHETIC_ONLY'
@@ -73,12 +85,16 @@ class HostIntegrationTests(TestCase):
                 quoted_expirations=original.expirations+(expiry,))
         provider=RealOpportunities(market,guard,clock=lambda:now,signal_reader=fixture.service,
             allow_next_expiration=next_expiry,reuse_expiration_response=reuse_quotes,
-            post_opening_min_exposure_pct='.75' if quality else None)
+            post_opening_min_exposure_pct='.75' if quality else None,
+            maximum_exposure_pct='5' if proximity else None)
+        if proximity:
+            fixture.state['tick']['geometry']['price']=102.6
+            fixture.state['tick']['signal']['price']=102.6
         if retract_during_oauth:
             def token(*args):
                 if any(r['state']=='SUBMITTING' for r in ledger.requests(context.binding)):
-                    fixture.state['tick']['geometry']['price']=102.501
-                    fixture.state['tick']['signal']['price']=102.501
+                    fixture.state['tick']['geometry']['price']=104 if proximity else 102.501
+                    fixture.state['tick']['signal']['price']=104 if proximity else 102.501
                 return 'SYNTHETIC_ONLY'
             context.oauth.access.side_effect=token
         order_http=Mock();sent=[]
@@ -93,6 +109,8 @@ class HostIntegrationTests(TestCase):
         execution=connect_live_execution(context,ledger=ledger,clock=lambda:now,gateway_factory=gateway_factory,
             quote_contract=provider.quote_contract,entry_quote_provider=provider.entry_contract,
             signal_current=provider.signal_current,entry_ready=guard.entry_ready,entry_admission=guard.permits,entry_cost=guard.estimated_cost)
+        execution.entry_atomic_claim_enabled=atomic
+        execution.exit_atomic_claim_enabled=atomic
         qstore=journal.Vault();queue=RealAutomaticQueue(store_factory=lambda:qstore,clock=lambda:now-timedelta(seconds=1))
         start,end=[__import__('datetime').datetime.fromisoformat(v) for v in fixture.state['session']]
         queue.arm(context.binding,fixture.rows,session_open=start,session_close=end,execution_ready=lambda:True)

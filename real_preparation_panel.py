@@ -223,6 +223,7 @@ def _queue(service,reader,reference,binding):
         if isinstance(followup,dict) and followup:
             messages={'NO_CURRENT_SIGNAL':'Esperando estrategia válida','WAITING_FOR_VALID_SIGNAL':'Esperando estrategia válida',
                 'ENTRY_BREAKOUT_TOO_SMALL':'Precio aún muy cerca de la banda: esperando separación mínima; 9:30 y 9:45 están exentas',
+                'ENTRY_BREAKOUT_TOO_EXTENDED':'Movimiento ya avanzado: el precio supera el máximo de 5% del ancho entre bandas fuera del disipador',
                 'ENTRY_QUALITY_GEOMETRY_INVALID':'No se pudo verificar la separación del precio respecto a la banda',
                 'SIGNAL_ENTRY_WINDOW_EXPIRED':'Señal vencida; esperando una nueva',
                 'LIVE_SETTLED_CASH_INSUFFICIENT':'Efectivo liquidado insuficiente',

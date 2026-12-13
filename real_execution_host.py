@@ -20,7 +20,8 @@ from real_execution_runtime import connect_live_execution,RealExecutionWorker
 from real_live_capital import RealCapitalGuard
 from real_live_opportunities import RealOpportunities
 from schwab_preview_client import SchwabPreviewClient
-from bollinger_expansion import MINIMUM_BAND_EXPANSION_PCT
+from bollinger_expansion import (MINIMUM_BAND_EXPANSION_PCT,
+    MINIMUM_PRIOR_BANDWIDTH_PCT, PRIOR_BANDWIDTH_REVISION)
 from bollinger_phone_worker import STRATEGY_VERSION
 
 
@@ -110,6 +111,9 @@ class RealExecutionHost:
                 value['entry_quality_revision']=__import__('real_entry_quality').REVISION
                 value['entry_post_opening_min_exposure_pct']=str(quality_minimum)
                 value['entry_quality_opening_exempt_candles']=['09:30','09:45']
+                quality_maximum=getattr(self.entry_provider,'maximum_exposure_pct',None)
+                value['entry_maximum_exposure_pct']=str(quality_maximum) if isinstance(quality_maximum,Decimal) else None
+                value['entry_maximum_exposure_opening_exempt']=False
                 value['entry_quality']=self.entry_provider.quality_status()
         if self.entry_provider is not None and self.entry_provider.evidence_recorder is not None:
             value['option_evidence']=self.entry_provider.evidence_recorder.status()
@@ -136,6 +140,12 @@ class RealExecutionHost:
         value['entry_funding_selection_revision']=1
         value['entry_funding_precheck_revision']=(1 if getattr(self.entry_provider,'quick_funding_precheck',False) is True else 0)
         value['entry_attempt_diagnostics_revision']=1
+        value['market_request_budget_revision']=(getattr(self.market.client.transport,'shared_data_budget_revision',0)
+            if self.market is not None else 0)
+        value['market_retry_status']=self.market.retry_status() if self.market is not None else None
+        pacing=getattr(self.entry_provider,'search_pacing',None)
+        value['entry_request_pacing']=pacing.status() if pacing is not None else None
+        value['entry_exact_recovery_quote_revision']=1 if getattr(self.entry_provider,'exact_recovery_quotes',False) is True else 0
         value['entry_dispatch_reservation_revision']=1
         value['display_budget_isolation_revision']=2
         value['host_error_diagnostics_revision']=1
@@ -164,6 +174,8 @@ class RealExecutionHost:
                 value['external_manual_closes']=external.status()
                 value['external_manual_close_detection_enabled']=True
         value['minimum_band_expansion_pct']=MINIMUM_BAND_EXPANSION_PCT
+        value['minimum_prior_bandwidth_pct']=MINIMUM_PRIOR_BANDWIDTH_PCT
+        value['prior_bandwidth_revision']=PRIOR_BANDWIDTH_REVISION
         value['connection_continuity_revision']=1
         if self.capital:
             self._host_stage='STATUS_BUDGET'
@@ -241,11 +253,15 @@ class RealExecutionHost:
         guard.preview.prepare_transport()
         from option_evidence_recorder import OptionEvidenceRecorder
         evidence=OptionEvidenceRecorder(clock=self.clock);evidence.start()
-        from real_entry_quality import POST_OPENING_MINIMUM_PCT
+        from real_entry_quality import POST_OPENING_MINIMUM_PCT,MAXIMUM_EXPOSURE_PCT
         provider=RealOpportunities(market,guard,clock=self.clock,evidence_recorder=evidence,quick_funding_precheck=True,
             allow_next_expiration=True,reuse_expiration_response=True,post_opening_min_exposure_pct=POST_OPENING_MINIMUM_PCT,
+            maximum_exposure_pct=MAXIMUM_EXPOSURE_PCT,
             defer_contract_diagnostics=True)
         self.entry_provider=provider
+        from real_entry_request_pacing import EntrySearchPacing
+        provider.search_pacing=EntrySearchPacing(monotonic=provider._monotonic)
+        provider.exact_recovery_quotes=True
         from real_submission_receipts import RealSubmissionReceipts
         execution=connect_live_execution(context,quote_contract=provider.quote_contract,
             entry_ready=lambda:not self.deployment_hold and self._market_authorization_current() and guard.entry_ready(),
@@ -255,6 +271,8 @@ class RealExecutionHost:
         execution.exit_admission=guard.exit_permitted
         execution.exit_admission_rows=guard.exit_permitted
         execution.entry_requote_enabled=True
+        execution.entry_atomic_claim_enabled=True
+        execution.exit_atomic_claim_enabled=True
         def requote_scope(request):
             plan=self.queue.read_current(context.binding)
             return bool(plan and plan.get('first_entry_only') and not plan['paused'] and not plan.get('entry_consumed')
@@ -279,9 +297,9 @@ class RealExecutionHost:
                     'LIVE_PREVIEW_NOT_ACCEPTED','LIVE_PREVIEW_COSTS_INCOMPLETE','LIVE_SETTLED_CASH_INSUFFICIENT',
                     'LIVE_COMPANY_ALREADY_HELD','COLLECTOR_NOT_CURRENT','TRADE_NOT_CURRENT','RATE_LIMITED'}
                 safe.add('PREVIEW_RESPONSE_NOT_VERIFIED')
-                safe.update({'ENTRY_BREAKOUT_TOO_SMALL','ENTRY_QUALITY_GEOMETRY_INVALID'})
+                safe.update({'ENTRY_BREAKOUT_TOO_SMALL','ENTRY_BREAKOUT_TOO_EXTENDED','ENTRY_QUALITY_GEOMETRY_INVALID'})
                 self.opportunities[row['symbol']]=str(error) if str(error) in safe else 'LIVE_OPPORTUNITY_UNAVAILABLE'
-                if self.opportunities[row['symbol']] not in ('NO_CURRENT_SIGNAL','TRADE_NOT_CURRENT','SIGNAL_ENTRY_WINDOW_EXPIRED','ENTRY_BREAKOUT_TOO_SMALL'):
+                if self.opportunities[row['symbol']] not in ('NO_CURRENT_SIGNAL','TRADE_NOT_CURRENT','SIGNAL_ENTRY_WINDOW_EXPIRED','ENTRY_BREAKOUT_TOO_SMALL','ENTRY_BREAKOUT_TOO_EXTENDED'):
                     self.entry_failures[row['symbol']]=dict(code=self.opportunities[row['symbol']],
                         checked_at=aware(self.clock()).isoformat())
                 raise

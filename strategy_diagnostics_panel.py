@@ -16,7 +16,7 @@ STATUS = {
     'GEOMETRY_MATCH':'La geometría coincide; revisar vigencia y requisitos de compra',
 }
 CHECKS = {'breakout_current':'ruptura dentro de 30 segundos', 'opening_inside':'apertura dentro', 'opening_inside_initial':'la vela debe empezar dentro', 'upper_expansion':'expansión superior',
-          'lower_expansion':'expansión inferior', 'directional_exit':'salida direccional',
+          'lower_expansion':'expansión inferior', 'prior_bandwidth':'separación previa mínima de 0,75%', 'directional_exit':'salida direccional',
           'midpoint':'dirección de la media'}
 
 

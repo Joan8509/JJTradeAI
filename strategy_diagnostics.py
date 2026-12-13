@@ -12,7 +12,8 @@ import re
 import sqlite3
 import time
 
-from bollinger_expansion import MINIMUM_BAND_EXPANSION_PCT, measure_band_expansion
+from bollinger_expansion import (MINIMUM_BAND_EXPANSION_PCT, measure_band_expansion,
+    MINIMUM_PRIOR_BANDWIDTH_PCT, prior_bandwidth_pct)
 from bollinger_phone_worker import STRATEGY_VERSION, detect_values, opening_bands_from_moments
 
 MAX_SYMBOLS = 30
@@ -93,6 +94,8 @@ def describe(snapshot, symbol, now):
             ('upper', 'lower', 'previous_upper', 'previous_lower')))
         row.update({k: values[k] for k in ('opening', 'price', 'upper', 'lower')})
         row.update(upper_pct=expansion.upper_pct, lower_pct=expansion.lower_pct)
+        row.update(prior_bandwidth_pct=prior_bandwidth_pct(values['previous_upper'],values['previous_lower']),
+            minimum_prior_bandwidth_pct=MINIMUM_PRIOR_BANDWIDTH_PCT)
         opening_inside = values['lower'] <= values['opening'] <= values['upper']
         initial_upper,initial_lower=g.get('initial_opening_upper'),g.get('initial_opening_lower')
         if initial_upper is None and initial_lower is None:
@@ -105,6 +108,7 @@ def describe(snapshot, symbol, now):
         direction = up or down
         midpoint = (up and values['mid'] > values['previous_mid']) or (down and values['mid'] < values['previous_mid'])
         row['checks'] = dict(opening_inside=opening_inside,opening_inside_initial=initial_inside,
+            prior_bandwidth=row['prior_bandwidth_pct'] >= MINIMUM_PRIOR_BANDWIDTH_PCT,
             upper_expansion=expansion.upper_pct >= MINIMUM_BAND_EXPANSION_PCT,
             lower_expansion=expansion.lower_pct >= MINIMUM_BAND_EXPANSION_PCT,
             directional_exit=direction, midpoint=midpoint)

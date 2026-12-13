@@ -270,6 +270,14 @@ class ManualMarketData:
                 or aware(now)<self.scoped_retries.get(scope,aware(now))):
             raise ManualDataError('MARKET_DATA_COOLDOWN')
 
+    def retry_status(self):
+        # Informational only. No body, credentials or account identifiers.
+        if not self.lock.acquire(blocking=False):return dict(revision=1,busy=True)
+        try:return dict(revision=1,provider_retry_at=self.retry_at.isoformat() if self.retry_at else None,
+            entry_retry_at=self.entry_retry_at.isoformat() if self.entry_retry_at else None,
+            scoped=len(self.scoped_retries),errors=dict(self.error_counts))
+        finally:self.lock.release()
+
     def _failure(self,now,error,scope):
         self._record_retry(now,error,scope)
         allowed={'AUTHORIZATION_REQUIRED','REAUTHORIZATION_REQUIRED','RATE_LIMITED',
@@ -547,7 +555,9 @@ def owner_market_data():
         store=EncryptedSchwabStore();profile=store.load()
         if profile.get('api_product')!='MARKET_DATA_ONLY' or profile.get('real_orders_enabled') is not False:
             raise ValueError
-        oauth=SchwabOAuth(OAuthConfig(**profile['oauth_config']),store)
+        from schwab_transport_pool import shared_data_transport
+        config=OAuthConfig(**profile['oauth_config'])
+        oauth=SchwabOAuth(config,store,transport=shared_data_transport(config.client_id))
         return ManualMarketData(SchwabReadOnlyClient(oauth),
             direct_quotes=True,
             verified_increments=profile.get('verified_contract_price_increments'),

@@ -23,7 +23,8 @@ from telegram_manual_http import LoopbackServer,handler_for
 from trade_close_notifications import SaleNotifier,SaleNoticeStore
 from zoneinfo import ZoneInfo
 from bollinger_phone_worker import STRATEGY_VERSION
-from bollinger_expansion import MINIMUM_BAND_EXPANSION_PCT
+from bollinger_expansion import (MINIMUM_BAND_EXPANSION_PCT,
+    MINIMUM_PRIOR_BANDWIDTH_PCT, PRIOR_BANDWIDTH_REVISION)
 from automatic_entry_execution import SIGNAL_ENTRY_WINDOW_SECONDS,SIGNAL_WINDOW_REVISION
 from detector_clock_health import check_detector_clock,REVISION as CLOCK_HEALTH_REVISION
 
@@ -197,6 +198,8 @@ class Companion:
                 observation_ms=observation_ms,monitor_error_code=monitor_error_code,
                 strategy_version=STRATEGY_VERSION,
                 minimum_band_expansion_pct=MINIMUM_BAND_EXPANSION_PCT,
+                minimum_prior_bandwidth_pct=MINIMUM_PRIOR_BANDWIDTH_PCT,
+                prior_bandwidth_revision=PRIOR_BANDWIDTH_REVISION,
                 entry_band_comparison_revision=('entry_band_5_active_audit_v1' if MINIMUM_BAND_EXPANSION_PCT==5 else 'entry_band_3_vs_5_observation_v1'),
                 entry_band_comparison_mode=('ACTIVE_THRESHOLD_AUDIT' if MINIMUM_BAND_EXPANSION_PCT==5 else 'OBSERVATION_ONLY'),
                 entry_band_comparison_candidate_pct=5,

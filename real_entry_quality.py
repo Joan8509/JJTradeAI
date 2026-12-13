@@ -7,9 +7,10 @@ from datetime import datetime
 from decimal import Decimal,InvalidOperation
 from zoneinfo import ZoneInfo
 
-REVISION=1
+REVISION=2
 NY=ZoneInfo('America/New_York')
 POST_OPENING_MINIMUM_PCT=Decimal('0.75')
+MAXIMUM_EXPOSURE_PCT=Decimal('5')
 
 
 def minimum_pct(value):
@@ -20,9 +21,11 @@ def minimum_pct(value):
     except (InvalidOperation,TypeError,ValueError):raise ValueError('ENTRY_QUALITY_CONFIGURATION_INVALID') from None
 
 
-def measure(tick,minimum):
+def measure(tick,minimum,*,maximum=None):
     try:
         required=minimum_pct(minimum)
+        cap=None if maximum is None else minimum_pct(maximum)
+        if cap is not None and cap<required:raise ValueError
         candle=datetime.fromisoformat(tick['signal']['candle'].replace('Z','+00:00'))
         if candle.tzinfo is None or candle.utcoffset() is None:raise ValueError
         local=candle.astimezone(NY)
@@ -37,7 +40,10 @@ def measure(tick,minimum):
         exempt=local.weekday()<5 and local.hour==9 and local.minute in (30,45)
         applied=Decimal(0) if exempt else required
         pct=100*distance/(upper-lower)
+        rejection=('ENTRY_BREAKOUT_TOO_EXTENDED' if cap is not None and pct>cap
+                   else 'ENTRY_BREAKOUT_TOO_SMALL' if pct<applied else None)
         return dict(revision=REVISION,minimum_pct=str(applied),exposure_pct=str(pct),
-            opening_exempt=exempt,passes=pct>=applied,candle=candle.isoformat())
+            maximum_pct=None if cap is None else str(cap),maximum_opening_exempt=False,
+            opening_exempt=exempt,passes=rejection is None,rejection_code=rejection,candle=candle.isoformat())
     except (KeyError,AttributeError,TypeError,ValueError,InvalidOperation):
         raise ValueError('ENTRY_QUALITY_GEOMETRY_INVALID') from None

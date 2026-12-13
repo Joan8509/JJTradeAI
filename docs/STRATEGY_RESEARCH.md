@@ -287,3 +287,128 @@ no es holdoutnuevo. Antes de faseprospectiva de opciones confirmar etiquetasTC,
 calidad/cobertura ydefinir adquisicion deAsk/Bidsin afectar la operacionactual.
 Simulacion futura debe medir10%antes20%, costes, contrato elegible yprimeraempresa,
 oportunidades añadidas yBBVposteriores desplazadas; no solo cantidad de senales.
+
+## Segunda estrategia: revision de la seleccion - 10 diciembre, 15:12 ET
+
+Usuario pide continuar buscando otro movimiento para dias sin BBV. Retomados
+STRATEGY_RESEARCH.md y estudio complementario7Dic, ocho estrategias y aperturaTC.
+Se prioriza como hipotesis ORB5 con actividad>=1.5xmediana20aperturas completas;
+reglas fijadas previamente, no nuevos filtros ni compras. Rango09:30-09:35,
+ruptura posterior confirmada por cierre1min, direccion inicial, antes10:30;
+primera referencia causal09:36. Variantes retest/VWAP/CambioHora conservadas
+como comparaciones, no elegidas por resultado posterior de cada dia.
+
+Nueva restriccion offline al universo de diez de snapshot14:56, sin retocar
+parametros ni elegir companias por retornos. ORBactividad45fechas,42caminos
+completos30min:24objetivo primero/12stop/6ninguno y3desconocidos; ocho dias
+con empate de primeras candidatas. Objetivo/stop+.25/-.25% SUBYACENTE, no
+10%/-20% de opcion ni tasa de acierto operativa. Primera por dia se desempata
+alfabeticamente, sin disponibilidad de contrato. Historial ya visto, no holdout.
+Delay hipotetico1min manteniendo final original reduce objetivos24a14, sube
+stops12a20; no latencia medida de la app ni mismo horizonte completo30min.
+Hashes19fuentes verificados, sumas por compania reconciliadas y recuento
+independiente315primeras referencias en cinco variantes correcto. Sin suite
+de producto necesaria, pues solo analisis sobre archivos congelados.
+
+Complementariedad real con dias sin BBV y ganancia neta de opciones pendientes
+de prueba prospectiva: BBVsolo vsBBV+ORB con fuente/hora Ask/Bid reales, contratos
+y fondos/rangos/5OTM actuales, costes/latencia/fills desconocidos explicitos,
+primera compania global y BBV posteriores desplazados. No activar una estrategia
+REAL ni afirmar simulador conectado: solo protocolo y analisis preparados.
+Sin tocar datos vivos/broker/servicios/cola/avisos/ordenes/commit/push.
+Evidencia privada exports/trade_review/2026-12-10_complementary_review/
+{analysis.json,REPORT.md,validation.json,analyze.py}. Referencias primarias
+StGallen2024 ORB+actividad y OIC Bid/Ask consultadas; paperacciones no valida
+P&L de nuestras opciones. SaludREAL14:56 sigue historica, no revalidada aqui.
+
+## Estudio profundo ORB completado - 10 diciembre, 15:37 ET
+
+Usuario pide profundizar con datos existentes y proponer mejor aplicacion desde
+movimientos positivos. Se comparan tambien negativos/ambiguos/faltantes.
+Nuevo scripts/study_opening_application.py y16tests causales. Protocolo fijo
+registrado antes del nuevo replay:9variantes/2desempates/2universos=36politicas.
+Particion26octubre70/30 y todo historial ya visto: NOholdoutindependiente.
+
+187formaciones RVOL,79en diez. Referencia primera diaria alfabetica:
+base42completos24objetivo/12stop/6ninguno(3faltantes); cercana<=25%ancho inicial
+38completos23/10/5(3faltantes); temprana<=09:45+cercana30completos19/7/4
+(3faltantes); retest17completos7/7/3(1faltante). Carrera+.25/-.25% SUBYACENTE
+en30min, no10/20opcion. Cercana cambia primera compania en3fechas y omite4dias
+de base; temprana+cercana cambia3 y omite12. No mismas operaciones mejoradas.
+
+Seleccion temporal por media neta hipotetica4bp usa SOLOtramoantiguo y minimo
+20caminos/10fechas: eligio NEAR_LEVEL25/ALPHABETIC; antiguos23completos13/5/5,
+posteriores15completos10/5/0. Temprana+cercana queda exploratoria:17antiguos<20.
+Medias netas4bp positivas pero intervalos95% porfecha incluyen0; costes reales
+de opciones pendientes. MayorRVOLenempate no mejoro referencia diez, VWAP no
+cambio primera diaria, cuerpo60no mejoro media19. No hacerlos filtrosnuevos.
+
+Delay1min base24a14objetivos/12a20stops, finalfijo29min; delay2min17objetivos/
+19stops, no monotonicidad ni latenciarealmedida. MFE/MAE son camino30min entero,
+no posicion hasta cierre. Gaps:41confirmacionescercanas dan36openposteriorcerca,
+2alejados,3dentro; diagnostico, no nueva politica ajustada con beneficios.
+Revalidar distancia/precio vigente requiere evaluacion prospectiva separada.
+
+55testsOK0.877s; auditoria independiente19hashes/187featurescausales/725caminos
+Decimal/36politicas y sumas/costesOK. Procesos propiosBelowNormal, sin SQLvivo/
+broker/servicios/cola/avisos/ordenes. Datosfaltantes no rellenados ni fillmid.
+Propuesta APPLICATION.md: BBVsolo vsBBV+ORB, mismos contratos/fondos/rangos/
+ITM5OTM/salidas, primeraglobal, Ask/Bid reales/latencia/costes yBBV desplazados.
+No monitor nuevo ni SIM/REAL nuevos activados. Sin commit/push ni nueva
+afirmacion de saludoperativa;14:56 es historico. Fuentes primarias StGallen y
+OIC consultadas. Evidencia privada exports/trade_review/2026-12-10_opening_application/
+REPORT.md,REPORT.html,APPLICATION.md yprotocol/registration/analysis/validation/
+application_checks.json. Estudio reproducible sin permisos de cuenta.
+
+
+## Investigacion con datos reales completada - 10 diciembre, 16:20 ET
+
+La preferencia actual del usuario sustituye el destino SIM de la propuesta
+anterior: investigacion historica y observacion de precios reales, sin activar
+una nueva estrategia de compra ni otro monitor. Practica conectada y REAL usan
+owner_market_data en codigo, pero ejecuciones locales de practica son sinteticas;
+no se afirma igualdad de configuracion viva, tiempos, costes o fills.
+
+Archivo de opciones congelado RO:16.896observaciones OPRA existentes viaSchwab,
+17Nov-10Dic. Cruce independiente con cincofamilias en diezsimbolos:155ventanas
+en intervalo temporal, ninguna con quote delmismosimbolo en30sdesdeconfirmacion.
+RVOL14deesasventanas; resto del historial anterior al archivo. Faltaquote significa
+desconocido, no ausencia de contrato. No son precios historicos continuos ni fills.
+No calcular rentabilidad+10%/-20% de opciones a partir de esta ausencia.
+
+Reconciliadas cincofamilias, primera porfecha alfabetica, barreras+.25/-.25%
+SUBYACENTE30min: ORB5 34/20/6 de60completos(25faltantes); RVOL24/12/6 de42(3);
+retest24/21/7 de52(10); VWAP34/21/18 de73(11); CambioHora7/13/14 de34(5).
+Objetivo/stop/ninguno; diferentes carteras, no mismas operaciones filtradas.
+Variante cercana RVOL23/10/5 de38(3faltantes), temprana+cercana19/7/4 de30(3).
+Mantener candidata cercana y comparar temprana; retest/VWAP/CambioHora no aportan
+evidencia para reemplazarla. Ninguna demuestra ganancia de opciones ni oportunidad
+adicional real a BBV. Muestra ya examinada, costes/cobertura desiguales.
+RVOL senales solo en7de10simbolos; GLD sin20aperturas completas para referencia.
+Los aparentes100% de ochoestrategias con1o4casos/otra metrica no justifican nuevas
+compras; Iman carece de Worden. Preservar negativos y desconocidos.
+
+Protocolo sin moduloSIM: futuras observaciones Ask/Bid, admision histórica,
+ITM/5OTM/vencimientos/rangos/fondos/spread vigentes, horas originales y huecos;
+comparar BBVsolo vsBBV+candidata/primera global y desplazamientos. Cotizacion
+favorable no es fill confirmado. Diseñar captura acotada sin competir con compra/
+salida ni presupuesto de proveedor; NOimplementada/activada por esta revision.
+
+Auditoria independiente16.896filas/155ventanas/cincofamilias y SHA correctos;
+sin testsproducto porque no cambio producto. Evidencia privada
+exports/trade_review/2026-12-10_real_data_research/REPORT.md,coverage.json,
+validation.json,observed_quotes.json.gz,inventory.json,coverage.py,validate.py.
+APPLICATION.md anterior marcado como sustituido respecto al destinoSIM.
+Sin nuevas llamadas broker, ordenes, avisos, servicios, commit/push o salud.
+
+
+## Estudio de apertura activado solo con avisos - 10 diciembre, 17:21 ET
+
+Usuario autoriza observador independiente de candidata con avisos, nunca ordenes.
+Sustituye estado previo sin monitor; no activa SIM ni nueva compraREAL.
+Protocolo y aislamiento: OPENING_RANGE_OBSERVATION.md. Registros privados
+separados, fuentesRO sin peticiones nuevas a broker; opcion/admisión no
+observadas quedan desconocidas. Las reglas actuales de operacion se
+conservan. Prueba de entrega y actividad verificadas; primera sesion
+prospectiva pendiente, no eficacia nueva demostrada. Detalle CURRENT y
+diario; evidencia 2026-12-10_orb_observer/. No commit/push.

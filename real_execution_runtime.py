@@ -200,6 +200,8 @@ class RealExecutionWorker:
                 entry_dispatch_latency_revision=__import__('real_entry_latency').REVISION,
                 entry_guard_snapshot_revision=__import__('real_execution_service').ENTRY_GUARD_SNAPSHOT_REVISION,
                 entry_active_grant_revision=1,entry_confirmation_wakeup_revision=1,
+                entry_atomic_claim_revision=1 if getattr(self.execution,'entry_atomic_claim_enabled',False) is True else 0,
+                exit_atomic_claim_revision=1 if getattr(self.execution,'exit_atomic_claim_enabled',False) is True else 0,
                 exit_dispatch_recovery_revision=__import__('real_execution_service').EXIT_DISPATCH_RECOVERY_REVISION,
                 order_confirmation_fast_revision=__import__('real_execution_service').ORDER_CONFIRMATION_FAST_REVISION,
                 current_publication_revision=__import__('real_live_storage').CURRENT_PUBLICATION_REVISION,

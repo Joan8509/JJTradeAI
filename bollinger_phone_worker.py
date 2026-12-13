@@ -14,7 +14,8 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 from bollinger_expansion import (MINIMUM_BAND_EXPANSION_PCT,
-                                 measure_band_expansion, expansion_evidence)
+                                 measure_band_expansion, expansion_evidence,
+                                 MINIMUM_PRIOR_BANDWIDTH_PCT, prior_bandwidth_pct)
 
 from data_providers import prepare_market_frame
 from live_market import aggregate_minute_bars
@@ -153,6 +154,14 @@ def detect_values(previous_close, previous_upper, previous_lower, previous_mid, 
     if not all(math.isfinite(float(value)) for value in (previous_close, previous_upper, previous_lower, previous_mid, close, upper, lower, mid)):
         return None
     if opening is None or not math.isfinite(float(opening)):
+        return None
+    # Authorized 11 Dec: existing separation FIRST, then each band's opening.
+    # Previous completed bands are fixed throughout this candle. No new I/O,
+    # waiting for wider live bands, opening-session exception or clock renewal.
+    try:
+        if prior_bandwidth_pct(previous_upper, previous_lower) < MINIMUM_PRIOR_BANDWIDTH_PCT:
+            return None
+    except (TypeError, ValueError, OverflowError):
         return None
     if not previous_lower <= opening <= previous_upper:
         return None

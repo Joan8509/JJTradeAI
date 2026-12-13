@@ -21,7 +21,8 @@ import pandas as pd
 
 from alpaca_market_data import AlpacaStockBarStream
 from bollinger_phone_worker import bands_at_open, detect_values, STRATEGY_VERSION
-from bollinger_expansion import MINIMUM_BAND_EXPANSION_PCT, expansion_evidence
+from bollinger_expansion import (MINIMUM_BAND_EXPANSION_PCT, expansion_evidence,
+    MINIMUM_PRIOR_BANDWIDTH_PCT, PRIOR_BANDWIDTH_REVISION)
 from market_calendar import MarketSessionRepository
 from market_store import MarketBarStore
 from bollinger_reference_scope import (REGULAR, active_reference_scope, required_periods)
@@ -62,6 +63,8 @@ def record_ingest_revision(database,*,async_references=False):
             'breakout_clock_sha256':hashlib.sha256(Path(__file__).with_name('bollinger_breakout_clock.py').read_bytes()).hexdigest(),
             'source_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             'minimum_band_expansion_pct': MINIMUM_BAND_EXPANSION_PCT,
+            'minimum_prior_bandwidth_pct': MINIMUM_PRIOR_BANDWIDTH_PCT,
+            'prior_bandwidth_revision': PRIOR_BANDWIDTH_REVISION,
             'reference_recovery_revision': 2,
             'async_reference_inputs_revision':1 if async_references else 0,
             'reference_inputs_sha256':hashlib.sha256(Path(__file__).with_name('bollinger_reference_inputs.py').read_bytes()).hexdigest(),

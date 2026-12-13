@@ -1,5 +1,50 @@
 # Reglas estables de JJTrade AI
 
+11Dic2026 noche, usuario autoriza cercania de entrada REAL: maximo inclusivo5%
+de exposicion del precio fuera de la banda, normalizado por ancho ACTUAL entre
+bandas. Simetrico superior/inferior y tambien obligatorio en09:30/09:45;
+exencion de esas velas aplica SOLOal minimo0.75%exposicion previo. Revalidar en
+cadalectura autoritativa/guardas existentes, sinnuevoI/O/timer/espera ysinrenovar
+30s ni identidad. No activarse para avisosbase/SIM/manualgenerico ni salidas.
+No confundirse con piso5ganancia ni apertura5bandas. Conserva previo0.75media,
+expansion3cada, STOP20/STEP/contratos/fondos. real_entry_quality revision2,
+fabricaREALmaximum_exposure_pct5, causa ENTRY_BREAKOUT_TOO_EXTENDED legible.
+Activacion efectiva y pruebas soloCURRENT/diario. Sustituye candidata soloestudio
+unicamente para esta condicion autorizada; noactivarimpulso25/ambasbandas5.
+
+11Dic2026, usuario autoriza minimo de separacion PREVIA0.75% de la media de
+Bollinger, combinado con salida desde dentro y apertura haciaafuera de CADA
+banda>=3%del anchoanterior. Ancho previo=superior-inferior de ultima vela
+completada; normalizar por su propia media, nunca porprecio o bandas nuevas.
+Minimo inclusivo en detector compartido y revalidacion REAL, sin exencion por
+hora, sin consultas/timers/cierrevela ni renovar reloj30s. En la misma vela
+no puede salvarse referencia estrecha con ensanchamiento posterior. Avisos y
+guardas usan detect_values; identidad/versiondedup conservadas. Exposicion
+delprecio REAL0.75%anchoactual desde10:00 es OTRA condicion yconserva su exencion
+09:30/09:45. Contratos/fondos/primeraentrada/STOP20/STEP5/10+ sin cambios.
+Evidencia publica numerica con prior_bandwidth_revision1 y minimo0.75; carga
+efectiva/pruebas soloCURRENT/diario. Metodo BOLLINGER_BANDWIDTH_PLAYBACK.md.
+
+11Dic2026: fabricaREAL puede agrupar preparacion y claim de cierrepropio conpadre
+en una escritura durable. TicketPreparedExitClaim distinto del de compra, unuso,
+ligado a ledger/cuenta/solicitud, emitido solo trasguardado; no reinicio/adopcion.
+Propiedad/cantidad/reserva/recoveryproof yholdmanual vigentes en transaccion;
+dosguardas actuales antes/despuesOAuth conservadas. NoBROKER_TARGET, nuevoBid,
+plazo ampliado o resendincierto. Misma recuperacion UNICA existente. Sin cambios
+estrategia/stop20/STEP5/10+ ni SIM. Marcar exit_atomic_claim_revision1; carga y
+pruebas efectivas solo CURRENT/diario. Detalle REAL_EXIT_DISPATCH_RECOVERY.md.
+
+10Dic2026: fabrica REAL agrupa PREPARED/SUBMITTING en una escritura durable
+con ticket efimero de un uso ligado a ledger/cuenta/solicitud. Publicacion solo
+tras fsync; no ticket tras fallo/reinicio. Dos guardas actuales y validacion
+completa conservadas, nunca reenviar incierto. Recuperacion exacta cotiza el
+contrato autorizado sin repetir catalogo; inventario completo/5OTM/preview
+siguen vigentes. Descubrimiento fallido del mismo evento/cantidad tiene ritmo
+0.75s no bloqueante; primera busqueda inmediata y no renueva30s. Clientes Data
+del mismo proceso comparten espaciado/RetryAfter, no presupuesto entre procesos.
+No cambiar estrategia,3s/30s,rangos,fondos,SEV25,STEP/STOP20. Detalle
+REAL_ENTRY_REQUEST_PRECISION.md; pruebas/carga solo CURRENT y diario.
+
 09Dic2026, detector: consultas de calendario/historia/apertura/relojes salen
 del hilo ordenado de precios a pool fijo/acotado. Lecturas RO con transaccion
 nueva, resultados por simbolo/vela/generacion; commit invalida revision ybarra
@@ -664,3 +709,11 @@ VPS vigila Bid fresco y niveles10/20/30; cierra al retroceso o fallback inicial1
 con stop20 prioritario. Sin venta objetivo fija en Schwab en este modo.
 Los porcentajes fijos conservan su funcionamiento; no modifica estrategia ni SIM.
 Detalle [Ganancia escalonada](REAL_STEP_PROFIT.md); estado de carga en CURRENT_CONTEXT.
+
+
+10Dic2026, autorizacion expresa de estudio: observador ORB5_RVOL_NEAR separado
+puede detectar y enviar Telegram ENESTUDIO, sin callbacks, compras, ventas
+ni escrituras en senales/colaREAL. Protocolo fijado y archivos propios en
+OPENING_RANGE_OBSERVATION.md. No modificar BBV, contratos, fondos, entrada
+o salidas existentes. Cotizaciones faltantes no son fills/rentabilidad;
+activar compras requiere nueva decision. Activacion/salud solo CURRENT.

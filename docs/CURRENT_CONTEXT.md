@@ -1,93 +1,94 @@
 # Continuidad actual de JJTrade AI
 
-## Guardado solicitado - 9 de diciembre de 2026
+## Entrega de codigo del 13 de diciembre de 2026
 
-Publicado el codigo en `main`: `35ed9e21b2ad95013fb3e0282d65e3f0a86c9161`.
-SHA remoto comprobado igual mediante consulta directa el 2026-12-09T16:01:31.673273-05:00.
-26 archivos de codigo, pruebas y documentacion tecnica. Las fuentes coinciden
-con las 979 pruebas previas; esta publicacion no ejecuta una suite nueva.
-Los 79 documentos historicos locales ajenos a la entrega se conservan intactos.
-Este recibo documental se guarda en el commit posterior al de codigo.
-No se reiniciaron servicios, activaron compras ni enviaron mensajes por guardar.
+El usuario solicita guardar en GitHub las mejoras acumuladas desde el checkpoint
+del 9 de diciembre. Se publican codigo, pruebas y documentacion tecnica
+seleccionados. El contexto operativo completo previo se conserva localmente en
+exports/trade_review/2026-12-13_github_checkpoint/CURRENT_CONTEXT.before_publication.md.
+Los diarios SESSION_STATE y evidencias privadas no se publican.
+Validacion de publicacion:1207pruebasOK233.485s el13dic08:47:18ET, compilacion y
+hashes de fuentes estables;52archivos seleccionados. Commit/push aun pendientes
+en esta preparacion. Confirmacion final en GITHUB_CHECKPOINT_2026-12-13.md.
 
-La continuidad operativa detallada y sus evidencias permanecen en la VPS:
-`docs/SESSION_STATE_2026-12-09.md` y
-`exports/trade_review/2026-12-09_github/CURRENT_CONTEXT.before.md` conservan el
-contexto completo anterior. Los diarios, revisiones de operaciones, bases,
-respaldos, configuracion DPAPI y credenciales estan excluidos de Git. En un clon
-pueden faltar; no reconstruir cuentas ni permisos desde el codigo publicado.
+## Estrategia BBV vigente y alcance autorizado
 
-## Mejoras incluidas
+La estrategia principal es salir DESDE DENTRO de Bollinger con volatilidad en
+velas de 15 minutos. La apertura oficial debe estar dentro de las bandas previas,
+iniciales y actuales; se conserva direccion del precio y de la media. Primero:
+ancho de las bandas de la ultima vela terminada >=0,75% de su media. Despues:
+desplazamiento hacia afuera de CADA banda >=3% del ancho anterior. No esperar
+al cierre de la vela nueva ni usar su ensanchamiento para salvar ancho previo.
 
-El detector mueve calendario, veinte cierres oficiales, apertura oficial y
-relojes durables a cuatro lectores auxiliares acotados. El hilo ordenado de
-precios consulta resultados en memoria sin esperar SQL. Resultados por vela y
-generacion; commits invalidan referencias, barras pendientes siguen cercadas.
-La apertura recuperada normaliza Nueva York a UTC. Pool revision 2; fabrica
-de produccion activa explicitamente el modo asincrono. Detalle en
-[BOLLINGER_REFERENCE_INPUTS.md](BOLLINGER_REFERENCE_INPUTS.md).
+Compras automaticas REAL: exposicion del precio fuera de la banda <=5% inclusive
+del ancho ACTUAL entre bandas, en ambos lados, tambien en velas09:30/09:45.
+El minimo de exposicion0,75% del ancho actual desde10:00 conserva su exencion
+en las primeras dos velas oficiales. Son tres porcentajes diferentes: ancho
+previo/media, apertura de cada banda/ancho previo y distancia del precio/ancho
+actual. El maximo5 no es piso de ganancia ni exige esperar una salida de5%.
+La cercania REAL no modifica avisos base, SIM o salidas. Revalidar en cada
+lectura autoritativa y guardas actuales antes/despues de OAuth; sin nuevo I/O,
+timer, plazo o identidad. Mantener el reloj original30s y frescura original.
 
-REAL agenda candidatas desde la publicacion atomica actual de la cola y vuelve
-a reclamar bajo bloqueo. La recuperacion autorizada espera evidencia vigente
-sin gastar su unico intento mientras conserva el plazo original. Las guardas
-de transporte registran la causa saneada del rechazo local, manteniendo ambas
-validaciones nuevas. Cotizaciones de posicion y calendario de salida tienen
-roles independientes; menos lecturas redundantes y despertar tras fill durable
-tambien mediante el wrapper de comandos. Lectores RO mantienen conexiones por
-hilo con transacciones nuevas; fallos no renuevan resultados. Detalle en
-[REAL_EXIT_INPUTS_PRECISION.md](REAL_EXIT_INPUTS_PRECISION.md).
+STOP inicial20%, piso inicial5% y escalones vigentes se conservan. Los pisos
+intermedios15%/25% propuestos anteriormente siguen sin implementarse; comprobar
+contrato y codigo antes de prometerlos. Conservar ITM y solo primeros5OTM,
+siguiente vencimiento autorizado, fondos, spread, preview y politicaSEV25.
+Una primera compra confirmada excluye las otras companias; no rearmar colas
+consumidas al validar. Cierres manuales y envios inciertos conservan sus guardas.
 
-## Contrato que se conserva
+## Precision de ejecucion
 
-Leer [STRATEGY_OPERATING_CONTRACT.md](STRATEGY_OPERATING_CONTRACT.md) antes de
-cambiar condiciones. Bollinger requiere apertura dentro y salida con expansion
-minima del 3% por banda, manteniendo controles actuales de direccion, referencias,
-scope, correcciones y deduplicacion. No autorizar precios de mas de 3 segundos
-ni renovar los 30 segundos de primera estrategia completa al esperar referencias.
-No reemitir avisos historicos ni inventar aperturas al reconectar.
+Preparacion y claim de compra propios pueden persistirse juntos, con ticket
+efimero de un uso emitido solo tras fsync y ligado a ledger/cuenta/solicitud.
+Lo mismo para venta propia con padre, mediante un ticket distinto. No reutilizar
+tras reinicio/fallo ni reenviar un envio incierto. Las dos guardas actuales,
+propiedad, cantidad, reservas, permisos, calendario y recuperacion unica siguen.
+La recuperacion exacta cotiza el contrato autorizado sin repetir todo el catalogo,
+manteniendo inventario5OTM, preview y controles. Busquedas fallidas del mismo
+evento/cantidad tienen ritmo no bloqueante0,75s; la primera es inmediata.
+Clientes Data del mismo proceso comparten espaciado/RetryAfter. No se omiten
+rechazos del broker ni se amplian frescura o ventana de entrada.
 
-Conservar contratos ITM y los primeros cinco OTM, siguiente vencimiento solo
-segun la alternativa autorizada, fondos, spread, preview y politica SEV25.
-Conservar primera entrada y exclusiones, pausa, propiedad/cantidad, retenciones
-por cierres manuales, claims durables y tratamiento de envios inciertos.
-STEP vigente mantiene piso inicial del 5% y escalones actuales; STOP del 20%.
-Los pisos intermedios del 15%/25% propuestos previamente siguen SIN implementar.
-Esta entrega no cambia estrategia, porcentajes, permisos ni simulacion.
+## Investigacion independiente
 
-## Validacion y carga comprobadas
+BBV activa y candidata ORB son estrategias distintas. El usuario aclaro que el
+estudio profundo solicitado era de BBV: scripts/study_bbv_precision.py y
+study_bbv_refinements.py son la investigacion corregida. Los estudios de ORB
+se conservan separadamente. ORB5_RVOL_NEAR_OBSERVATION_V1 solo observa y envia
+avisos EN ESTUDIO; no compra/vende ni escribe senales/cola de la operativa.
+Usa archivos locales de mercado/opciones en solo lectura y estado propio.
+Faltantes son desconocidos, no operaciones ganadoras o perdedoras.
 
-979 pruebas pasaron en 208.189 segundos, compilacion y hashes de fuentes estables.
-La reproduccion aislada con referencias preparadas recupero las cuatro primeras
-estrategias investigadas con sus timestamps originales. Es un contrafactual con
-ventanas retenidas parciales y referencias canonicas, no playback completo de
-TC2000 ni medida de rentabilidad o de entrada real. La funcion historica exacta
-que produjo la cola anterior no quedo registrada: no inventar esa atribucion.
+Los playbacks de subyacente no prueban +10% del contrato ni fills. La cercania5
+fue autorizada para REAL tras estudio exploratorio; esa muestra tambien pierde
+movimientos favorables y no demuestra mejora de rentabilidad o primera compra.
+No activar impulso25 o ambas aperturas5. Seguir evidencia prospectiva y Bid/Ask
+de contratos, distinguiendo segundos reales de una referencia OHLC de un minuto.
 
-La recarga cooperativa del collector y la adopcion final terminaron a las
-15:46:56 ET. Se mantuvo el respaldo normal de arranque; este excedio la espera
-inicial de 600 segundos y el fallo del helper quedo preservado. No se inicio
-un segundo collector. Inventarios de tareas contienen candidatos transitorios
-de singleton: verificar el propietario real, no comparar listas volatiles.
-Control original restaurado; cola/diario preservados, sin rearmar companias.
-Propietarios REAL, radar, interfaz y supervisor de conexion conservados.
+## Validacion y activacion historicas
 
-Verificacion independiente terminada a las 15:48:17 ET: 30/30 muestras saludables,
-30 heartbeats distintos y 661 precios de 18 simbolos. En ESA ventana, cola
-interna mediana 0.000823 s, maxima 0.373878 s y calculo maximo 0.032812 s.
-Cuenta/Datos y nueve roles se observaron vigentes entonces. No confundir estos
-tiempos con POST, fill de Schwab o entrega al telefono, ni con disponibilidad
-futura. No se genero un trade nuevo para medirlos ni para probar STOP real.
+La suite de carga de cercania termino con1195pruebas correctas y hashes estables.
+Carga protegida comprobada12dic08:56:12ET: revisioncalidad2/maximo5, control
+restaurado, cola/diario conservados, sin rearmar ni enviar ordenes de prueba.
+Solo REAL/UI recargados; mercado, watch y observador preservados. La separacion
+previa0,75 ya se habia cargado11dic16:28:39ET con1172pruebas. Son verificaciones
+historicas, no salud actual ni garantia de funcionamiento en otra sesion.
 
-Evidencia privada en `exports/trade_review/2026-12-09_radar_fix/` y
-`exports/trade_review/2026-12-09_precision_fix/`; los fallos iniciales de pruebas
-y carga se conservan junto con la validacion final. No ampliar pruebas verdes
-historicas a un estado de proceso actual: volver a comprobar identidad,
-heartbeat y recepcion antes de afirmar funcionamiento en otra sesion.
+Guardar en GitHub no reinicia servicios, reconecta cuentas, activa compras ni
+envia mensajes. Verificar procesos/heartbeat/recepcion actuales antes de afirmar
+operacion. Evidencia completa solo en exports/trade_review y diarios locales.
+Validacion de esta publicacion y confirmacion remota: GITHUB_CHECKPOINT_2026-12-13.md.
 
-## Siguiente paso
+## Respaldo y siguiente paso
 
-Medir deteccion, POST y fill en la proxima operacion autorizada sin rearmar una
-cola consumida para pruebas. Revisar el arranque lento con respaldo por separado
-si se necesita reducir tiempo de reinicio. Publicar codigo no reinicia servicios,
-reconecta cuentas, activa compras ni envia mensajes. El recibo GitHub se registra
-en [GITHUB_CHECKPOINT_2026-12-09.md](GITHUB_CHECKPOINT_2026-12-09.md).
+El respaldo comprimido de noviembre conserva snapshot18nov y NO incorpora las
+mejoras posteriores. Su copia al PC personal seguia pendiente; se indico usar
+unidades locales redirigidas por RDP al fallar pegar. No se creo respaldo nuevo
+ni se comprobo transferencia/integridad recibida al preparar este checkpoint.
+GitHub conserva fuentes seleccionadas, no credenciales, bases o respaldo completo.
+
+Siguiente: comprobar la siguiente sesion con seleccion habitual y medir deteccion,
+HTTP/fill y salidas reales; no usar una cola consumida para pruebas. Conservar
+privados backups/configuracion/DPAPI/datos y consultar diarios locales antes de
+inferir estados de cuenta o instalacion desde un clon publicado.

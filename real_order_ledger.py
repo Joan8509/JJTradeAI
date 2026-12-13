@@ -40,6 +40,8 @@ def _key(value):
 class RealOrderLedger:
     def __init__(self,store_factory=RealOrderStore,clock=lambda:datetime.now(timezone.utc)):
         self.store_factory=store_factory;self.clock=clock
+        self._entry_claim_seal=object()
+        self._exit_claim_seal=object()
 
     @contextmanager
     def _document(self,*,write=False,should_save=None):
@@ -99,9 +101,19 @@ class RealOrderLedger:
     def prepare(self,binding,*,intent,contract,instruction,quantity,limit,expires_at,price_increment,
                 exit_plan=None,parent_id=None,enforce_symbol_exposure=False,price_validation='VERIFIED_INCREMENT',estimated_cost=None,
                 price_proof=None,exit_role=None,exit_retry_proof=None,entry_signal=None,entry_retry_of=None,
-                require_no_external_close_hold=False):
+                require_no_external_close_hold=False,_submission_claim=None,_register_submission=None):
         """Reserve only owned closes; persist no inferred account-wide positions."""
         _key(binding);positive_int(quantity)
+        entry_claim=_submission_claim is self._entry_claim_seal
+        exit_claim=_submission_claim is self._exit_claim_seal
+        claim=entry_claim or exit_claim
+        if _submission_claim is not None and not claim:raise RealOrderBlocked('LIVE_ENTRY_CLAIM_INVALID')
+        if entry_claim and (instruction!='BUY_TO_OPEN' or entry_signal is None or not require_no_external_close_hold
+                or not callable(_register_submission)):
+            raise RealOrderBlocked('LIVE_ENTRY_CLAIM_INVALID')
+        if exit_claim and (instruction!='SELL_TO_CLOSE' or parent_id is None or exit_role is not None
+                or entry_signal is not None or not callable(_register_submission)):
+            raise RealOrderBlocked('LIVE_EXIT_CLAIM_INVALID')
         if (not isinstance(intent,str) or not 1<=len(intent)<=256 or
             not isinstance(contract,str) or not re.fullmatch(r'[A-Z0-9.]{1,8} *\d{6}[CP]\d{8}',contract)):
             raise RealOrderBlocked('ORDER_IDENTITY_INVALID')
@@ -145,6 +157,7 @@ class RealOrderLedger:
                 raise RealOrderBlocked('LIVE_EXTERNAL_CLOSE_REQUIRES_RECONCILIATION')
             existing=next((r for r in rows if r['intent']==intent),None)
             if existing:
+                if claim:raise RealOrderBlocked('REQUEST_ALREADY_DISPATCHED')
                 if (existing['contract'],existing['instruction'],existing['quantity'],decimal(existing['limit']))!=(contract,instruction,quantity,limit):
                     raise RealOrderBlocked('INTENT_ALREADY_BOUND')
                 if existing.get('exit_plan')!=exit_plan or existing.get('parent_id')!=parent_id:
@@ -181,6 +194,8 @@ class RealOrderLedger:
                 parent=self._row(doc,binding,parent_id)
                 if instruction!='SELL_TO_CLOSE' or parent['instruction']!='BUY_TO_OPEN' or parent['contract']!=contract:
                     raise RealOrderBlocked('CLOSE_PARENT_INVALID')
+                if exit_claim and parent.get('external_close_hold'):
+                    raise RealOrderBlocked('LIVE_EXTERNAL_CLOSE_REQUIRES_RECONCILIATION')
                 parent_owned=sum(f['quantity'] for f in parent['fills'].values())
                 for child in rows:
                     if child.get('parent_id')!=parent_id:continue
@@ -213,7 +228,32 @@ class RealOrderLedger:
                 parent['exit_recovery_request']=identity
             if price_proof is not None:row['price_proof']=deepcopy(price_proof);row['exit_role']=exit_role
             doc['requests'][identity]=row;self._event(doc,row,'PREPARED')
+            if claim:
+                # Same checks as begin_submit, in the SAME writer transaction.
+                # No PREPARED row from a prior process can enter this route.
+                if aware(self.clock())>=datetime.fromisoformat(row['expires_at']):raise RealOrderBlocked('REQUEST_EXPIRED')
+                if entry_retry_of is not None:
+                    from real_entry_requote import parent_matches
+                    if not parent_matches(retry_parent,row,self.clock()):raise RealOrderBlocked('ENTRY_REQUOTE_PARENT_INVALID')
+                self._event(doc,row,'SUBMITTING')
+                # Install only this call's ephemeral ownership BEFORE atomic
+                # publication; a concurrent account refresh cannot mistake it
+                # for an abandoned uncertain request. Nothing sends here.
+                _register_submission(deepcopy(row))
             return deepcopy(row)
+
+    def prepare_submission(self,binding,*,register,**kwargs):
+        from real_entry_claim import PreparedEntryClaim
+        row=self.prepare(binding,**kwargs,_submission_claim=self._entry_claim_seal,_register_submission=register)
+        # prepare() has exited its context: save/fsync/replace succeeded before
+        # issuing this process-only, one-use ticket. A crash cannot revive it.
+        return PreparedEntryClaim(self,row,self._entry_claim_seal)
+
+    def prepare_exit_submission(self,binding,*,register,**kwargs):
+        from real_exit_claim import PreparedExitClaim
+        row=self.prepare(binding,**kwargs,_submission_claim=self._exit_claim_seal,_register_submission=register)
+        # No ticket is issued until the reservation/claim is durably published.
+        return PreparedExitClaim(self,row,self._exit_claim_seal)
 
     def trigger_exit(self,binding,identity,reason):
         """Persist a local trigger before dispatch; STOP never reverts to profit."""
@@ -567,14 +607,28 @@ class RealOrderCoordinator:
             self._pending_results.pop(row['id'],None)
         return changed
 
-    def submit(self,binding,identity):
+    def submit(self,binding,identity,*,prepared_claim=None):
         from schwab_order_gateway import OrderNotDispatched
+        if prepared_claim is not None:
+            from real_entry_claim import PreparedEntryClaim
+            from real_exit_claim import PreparedExitClaim
+            if type(prepared_claim) not in (PreparedEntryClaim,PreparedExitClaim):raise RealOrderBlocked('LIVE_ENTRY_CLAIM_INVALID')
+            row=prepared_claim.take(self.ledger,binding,identity)
         # Identity is available before the durable row, then the original
         # intent joins grant/claim/transport timings in the private status.
-        with phase(self.entry_metrics,identity,'submission_grant'):
-            if self.grant(binding,identity,'SUBMIT') is not True:raise RealOrderBlocked('LIVE_SUBMISSION_NOT_AUTHORIZED')
-        with phase(self.entry_metrics,identity,'journal_claim'):
-            row=self.ledger.begin_submit(binding,identity)
+        try:
+            with phase(self.entry_metrics,identity,'submission_grant'):
+                if self.grant(binding,identity,'SUBMIT') is not True:raise RealOrderBlocked('LIVE_SUBMISSION_NOT_AUTHORIZED')
+        except Exception as error:
+            if prepared_claim is None:raise
+            # This exact one-use ticket has not reached the gateway. Persist
+            # no-HTTP evidence rather than leaving an artificial uncertain row.
+            code=str(error)
+            code=code if re.fullmatch('[A-Z_]{1,100}',code) else 'LIVE_SUBMISSION_NOT_AUTHORIZED'
+            return self.ledger.submission_not_attempted(binding,identity,code,guard_reason=code)
+        if prepared_claim is None:
+            with phase(self.entry_metrics,identity,'journal_claim'):
+                row=self.ledger.begin_submit(binding,identity)
         try:broker_id=self.gateway.submit(row)
         except OrderNotDispatched as error:
             reason=getattr(error,'cause_code',None)
