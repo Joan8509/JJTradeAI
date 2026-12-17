@@ -126,7 +126,7 @@ class RealRuntimeProxy:
     def _rows_ready(self,rows):
         status=self.status()
         return status.get('ready_to_arm') is True and (not any(r.get('target')=='STEP10' for r in rows)
-            or (status.get('worker') or {}).get('step_profit_revision')==2)
+            or (status.get('worker') or {}).get('step_profit_revision')==5)
 
     def arm(self,rows,*,repeat_new_signals=False,first_entry_only=True):
         store=self.control_factory()

@@ -7,7 +7,7 @@ from datetime import datetime
 from decimal import Decimal,InvalidOperation
 from zoneinfo import ZoneInfo
 
-REVISION=2
+REVISION=3
 NY=ZoneInfo('America/New_York')
 POST_OPENING_MINIMUM_PCT=Decimal('0.75')
 MAXIMUM_EXPOSURE_PCT=Decimal('5')
@@ -39,11 +39,14 @@ def measure(tick,minimum,*,maximum=None):
         if distance<=0:raise ValueError
         exempt=local.weekday()<5 and local.hour==9 and local.minute in (30,45)
         applied=Decimal(0) if exempt else required
+        applied_cap=None if exempt else cap
         pct=100*distance/(upper-lower)
-        rejection=('ENTRY_BREAKOUT_TOO_EXTENDED' if cap is not None and pct>cap
+        rejection=('ENTRY_BREAKOUT_TOO_EXTENDED' if applied_cap is not None and pct>applied_cap
                    else 'ENTRY_BREAKOUT_TOO_SMALL' if pct<applied else None)
         return dict(revision=REVISION,minimum_pct=str(applied),exposure_pct=str(pct),
-            maximum_pct=None if cap is None else str(cap),maximum_opening_exempt=False,
+            maximum_pct=None if applied_cap is None else str(applied_cap),
+            configured_maximum_pct=None if cap is None else str(cap),
+            maximum_opening_exempt=bool(exempt and cap is not None),
             opening_exempt=exempt,passes=rejection is None,rejection_code=rejection,candle=candle.isoformat())
     except (KeyError,AttributeError,TypeError,ValueError,InvalidOperation):
         raise ValueError('ENTRY_QUALITY_GEOMETRY_INVALID') from None

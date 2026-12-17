@@ -10,6 +10,7 @@ from urllib.error import HTTPError
 from zoneinfo import ZoneInfo
 from alpaca_market_data import AlpacaMarketDataProvider
 from bollinger_reference_scope import active_reference_scope,required_periods
+from bollinger_period_close import confirmed_period_close,record_verified_periods
 
 UTC=timezone.utc;NY=ZoneInfo('America/New_York')
 
@@ -29,11 +30,13 @@ def missing_reference_windows(database,symbol,feed,now,*,reference_scope=None,in
         if not required:raise ValueError('REFERENCE_PERIODS_UNAVAILABLE')
         missing=[]
         for a,b in required:
-            row=db.execute('SELECT timestamp FROM minute_bars WHERE provider=? AND feed=? AND symbol=? AND timestamp>=? AND timestamp<=? ORDER BY timestamp DESC LIMIT 1',
+            row=db.execute('SELECT timestamp,close FROM minute_bars WHERE provider=? AND feed=? AND symbol=? AND timestamp>=? AND timestamp<=? ORDER BY timestamp DESC LIMIT 1',
                 ('ALPACA',feed,symbol,a.isoformat(),(b-timedelta(minutes=1)).isoformat())).fetchone()
             if row is None:missing.append((a,b))
-            elif (a,b)==required[-1] and datetime.fromisoformat(row[0])!=b-timedelta(minutes=1):
-                missing.append((b-timedelta(minutes=1),b))
+            elif ((a,b)==required[-1] and datetime.fromisoformat(row[0])!=b-timedelta(minutes=1)
+                and not confirmed_period_close(db,feed,symbol,a,b,row)):
+                # Ask for the WHOLE closed period, not just its empty last minute.
+                missing.append((a,b))
         # Only a completed first minute may recover an unknown opening. Never
         # request a developing minute or borrow a later minute's opening.
         if include_opening and opened<=anchor<closed and now>=anchor+timedelta(minutes=1):
@@ -48,7 +51,7 @@ class ReferenceRecovery:
     Runs separately from trades and bar analysis. Uses the collector's existing
     provider/feed and store; no additional WebSocket, claims or notifications.
     """
-    revision=2
+    revision=3
 
     def __init__(self,config,store,symbols,*,provider=None,monotonic=time.monotonic):
         self.config,self.store,self.symbols=config,store,tuple(symbols)
@@ -115,9 +118,10 @@ class ReferenceRecovery:
                 frame=frame.loc[mask]
                 if self.stop.is_set():break
                 inserted=self.store.upsert_frame(frame,symbol=symbol,provider='ALPACA',feed=self.config.feed,only_missing=True) if not frame.empty else 0
+                verified=record_verified_periods(self.store.database_path,self.config.feed,symbol,windows,frame,now)
                 remaining=missing_reference_windows(self.store.database_path,symbol,self.config.feed,now,
                     include_opening=symbol in opening_symbols)
-                results[symbol]=dict(status='REPAIRED' if not remaining else 'PROVIDER_GAPS_REMAIN',inserted=inserted,remaining_periods=len(remaining))
+                results[symbol]=dict(status='REPAIRED' if not remaining else 'PROVIDER_GAPS_REMAIN',inserted=inserted,verified_periods=verified,remaining_periods=len(remaining))
             except HTTPError as error:
                 retry=error.headers.get('Retry-After','')
                 try:self.retry_after=max(300,int(retry))

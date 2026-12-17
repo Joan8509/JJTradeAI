@@ -17,7 +17,7 @@ class RealEntryPreparationTests(TestCase):
         self.now=NOW-timedelta(seconds=60)
         self.plan=dict(paused=False,session_open=NOW.isoformat(),session_close=(NOW+timedelta(hours=6)).isoformat(),entry_owner=None,entry_consumed=False,
             rows=[dict(symbol='AMZN',state='ARMED'),dict(symbol='AAPL',state='ARMED')])
-        self.queue=Mock();self.queue.read.side_effect=lambda binding:deepcopy(self.plan)
+        self.queue=Mock();self.queue.read_for_scheduling.side_effect=lambda binding:deepcopy(self.plan)
         self.market=Mock()
         self.market.calendar_preparation_state.return_value=dict(current=False,refresh_due=True,age_seconds=None)
         self.preparation=RealEntryPreparation(self.queue,'a'*64,self.market,clock=lambda:self.now)
@@ -43,7 +43,7 @@ class RealEntryPreparationTests(TestCase):
         self.market.prepare_calendar.assert_called_once_with('AMZN','CALL',self.now,refresh_after=timedelta(minutes=3))
         self.queue.arm.assert_not_called();self.market.get_catalog_chain.assert_not_called()
         self.market.client.orders.assert_not_called()
-        self.assertEqual(self.preparation.status()['revision'],3)
+        self.assertEqual(self.preparation.status()['revision'],4)
         self.assertEqual(self.preparation.status()['lead_minutes'],30)
 
     def test_previous_day_queue_cannot_warm_next_session_without_user_activation(self):
@@ -59,6 +59,25 @@ class RealEntryPreparationTests(TestCase):
         self.assertNotIn('SYNTHETIC_PRIVATE_BODY',str(self.preparation.status()))
         self.assertEqual(self.market.prepare_calendar.call_count,1)
         self.market.get_catalog_chain.assert_not_called()
+
+    def test_calendar_preparation_never_joins_entry_claim_lock_or_reads_history(self):
+        self.queue.read.side_effect=AssertionError('ENTRY_QUEUE_WRITER_LOCK')
+        self.preparation.step()
+        self.queue.read.assert_not_called()
+        self.queue.read_for_scheduling.assert_called_once_with('a'*64)
+        self.market.prepare_calendar.assert_called_once()
+
+    def test_each_preparation_turn_observes_current_pause_and_never_reuses_prior_plan(self):
+        self.preparation.step();self.market.prepare_calendar.reset_mock()
+        self.plan['paused']=True;self.preparation.step()
+        self.market.prepare_calendar.assert_not_called()
+        self.assertEqual(self.queue.read_for_scheduling.call_count,2)
+
+    def test_failed_current_publication_cannot_use_prior_preparation_plan(self):
+        self.preparation.step();self.market.prepare_calendar.reset_mock()
+        self.queue.read_for_scheduling.side_effect=OSError('SYNTHETIC_PUBLICATION_FAILURE')
+        with self.assertRaises(OSError):self.preparation.step()
+        self.market.prepare_calendar.assert_not_called()
 
     def test_during_session_and_data_reconnection_prepare_without_new_arming(self):
         self.now=NOW+timedelta(minutes=22)

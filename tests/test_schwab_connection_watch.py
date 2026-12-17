@@ -184,8 +184,8 @@ class PreventivePanelTests(TestCase):
              patch('schwab_reauthorization.receiver_ready',side_effect=AssertionError('NO_HIDDEN_NETWORK')):
             app=AppTest.from_function(page).run(timeout=20)
         self.assertFalse(app.exception)
-        self.assertTrue(any('Datos: autorizada' in e.value for e in app.success))
-        self.assertTrue(any('Renovación preventiva' in e.value for e in app.warning))
+        self.assertTrue(any('No necesitas reconectar' in e.value for e in app.success))
+        self.assertTrue(any('Recordatorio preventivo opcional' in e.value for e in app.caption))
 
     def test_direct_reconnect_link_opens_controls_without_starting_oauth_or_receiver(self):
         from streamlit.testing.v1 import AppTest

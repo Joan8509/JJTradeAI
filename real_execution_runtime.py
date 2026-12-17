@@ -17,7 +17,7 @@ from schwab_order_gateway import SchwabOrderGateway
 def connect_live_execution(context, *, quote_contract, entry_ready, signal_current,
                            ledger=None, clock=lambda:datetime.now(timezone.utc), gateway_factory=SchwabOrderGateway,
                            entry_admission=None,exit_session_provider=None,entry_quote_provider=None,entry_cost=None,
-                           submission_receipts=None):
+                           submission_receipts=None,entry_signal_source=None,pending_entry_quote_provider=None):
     """Wire only this explicit private account; construction never sends an order."""
     ledger=ledger if ledger is not None else RealOrderLedger(clock=clock)
     reader=SchwabReadOnlyClient(context.oauth)
@@ -25,7 +25,8 @@ def connect_live_execution(context, *, quote_contract, entry_ready, signal_curre
         ledger=ledger,coordinator=None,
         read_order=lambda identity:reader.order(context.account_hash,identity,clock()),
         quote_contract=quote_contract,entry_ready=entry_ready,signal_current=signal_current,clock=clock,
-        entry_admission=entry_admission,exit_session_provider=exit_session_provider,entry_quote_provider=entry_quote_provider,entry_cost=entry_cost)
+        entry_admission=entry_admission,exit_session_provider=exit_session_provider,entry_quote_provider=entry_quote_provider,entry_cost=entry_cost,
+        entry_signal_source=entry_signal_source,pending_entry_quote_provider=pending_entry_quote_provider)
     gateway=gateway_factory(account_hash=context.account_hash,account_binding=context.binding,oauth=context.oauth,
         draft_provider=service.draft_for,commit_guard=service.commit_guard,utcnow=clock)
     from real_entry_latency import EntryLatency
@@ -115,6 +116,14 @@ class RealExecutionWorker:
 
     def _loop(self,role,interval):
         while not self._stop.is_set():
+            event=(self._wake if role=='entries' else
+                {'orders':self._order_wake,'targets':self._target_wake,'notices':self._notice_wake,
+                 'exits':self._exit_wake,'position_quotes':self._price_wake}.get(role))
+            # This turn handles the state that woke it. Consume manual-reset
+            # hints BEFORE reading that state; a new quote/fill arriving during
+            # the turn must survive and start the next check without a timer.
+            # SignalWakeup.clear is deliberately a no-op for native auto-reset.
+            if event is not None:event.clear()
             started=self._clock()
             with self._mutex:self._running_since[role]=started
             error=None
@@ -166,11 +175,8 @@ class RealExecutionWorker:
                     previous=self._slow_turns.get(role,{})
                     self._slow_turns[role]=dict(seconds=round(self._turn_seconds[role],3),
                         count=previous.get('count',0)+1,frames=previous.get('frames',[]))
-            if role=='entries':
-                self._wake.wait(max(0.,interval-(self._clock()-started)));self._wake.clear()
-            elif role in ('orders','targets','notices','exits','position_quotes'):
-                event={'orders':self._order_wake,'targets':self._target_wake,'notices':self._notice_wake,'exits':self._exit_wake,'position_quotes':self._price_wake}[role]
-                event.wait(max(0.,interval-(self._clock()-started)));event.clear()
+            if event is not None:
+                event.wait(max(0.,interval-(self._clock()-started)))
             else:self._stop.wait(max(0.,interval-(self._clock()-started)))
         if role=='exit_calendar':
             close=getattr(self.exit_calendar,'close',None)
@@ -199,6 +205,7 @@ class RealExecutionWorker:
             return dict(started=bool(self._threads),
                 entry_dispatch_latency_revision=__import__('real_entry_latency').REVISION,
                 entry_guard_snapshot_revision=__import__('real_execution_service').ENTRY_GUARD_SNAPSHOT_REVISION,
+                journal_request_projection_revision=__import__('real_order_ledger').JOURNAL_REQUEST_PROJECTION_REVISION,
                 entry_active_grant_revision=1,entry_confirmation_wakeup_revision=1,
                 entry_atomic_claim_revision=1 if getattr(self.execution,'entry_atomic_claim_enabled',False) is True else 0,
                 exit_atomic_claim_revision=1 if getattr(self.execution,'exit_atomic_claim_enabled',False) is True else 0,
@@ -209,6 +216,8 @@ class RealExecutionWorker:
                 entry_deferred_diagnostics_revision=1 if self.diagnostics is not None else 0,
                 entry_queue_current_revision=__import__('real_automatic_queue').CURRENT_PLAN_READ_REVISION,
                 entry_schedule_publication_revision=__import__('real_automatic_queue').SCHEDULING_PUBLICATION_REVISION,
+                entry_unsent_cleanup_revision=__import__('real_automatic_queue').UNSENT_CLEANUP_REVISION,
+                exit_scheduling_publication_revision=__import__('real_execution_service').EXIT_SCHEDULING_PUBLICATION_REVISION,
                 exit_inputs_revision=1 if self.position_prices is not None and self.exit_calendar is not None else 0,
                 exit_calendar_reader_revision=getattr(getattr(self.exit_calendar,'reader',None),'revision',0),
                 position_quotes_current=bool(self.position_prices is None or (not self._stop.is_set() and
@@ -218,6 +227,7 @@ class RealExecutionWorker:
                 entry_dispatch_timing=(self.execution.entry_metrics.snapshot()
                     if getattr(self.execution,'entry_metrics',None) is not None else {}),
                 monitor_latency_revision=1,exit_observation_wakeup_revision=1,
+                wakeup_handoff_revision=2,
                 manual_command_isolation_revision=1 if self.commands is not None else 0,
                 commands_current=bool(self.commands is None or (not self._stop.is_set() and
                     'commands' in self._heartbeat and now-self._heartbeat['commands']<3 and
@@ -226,6 +236,8 @@ class RealExecutionWorker:
                 step_profit_revision=__import__('real_step_profit').REVISION,
                 entry_requote_revision=__import__('real_entry_requote').REVISION,
                 entry_requote_enabled=getattr(self.execution,'entry_requote_enabled',False) is True,
+                entry_source_refresh_revision=1 if callable(getattr(self.execution,'entry_signal_source',None)) else 0,
+                pending_entry_quote_reader_revision=1 if callable(getattr(self.execution,'pending_entry_quote_provider',None)) else 0,
                 step_exit_watch_revision=__import__('real_execution_service').STEP_EXIT_WATCH_REVISION,
                 stop_exit_recovery_revision=__import__('real_execution_service').STOP_EXIT_RECOVERY_REVISION,active_turn_seconds=active,
                 slow_turns={role:dict(value,frames=[dict(f) for f in value['frames']]) for role,value in self._slow_turns.items()},

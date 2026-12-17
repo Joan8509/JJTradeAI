@@ -113,7 +113,7 @@ class RealExecutionHost:
                 value['entry_quality_opening_exempt_candles']=['09:30','09:45']
                 quality_maximum=getattr(self.entry_provider,'maximum_exposure_pct',None)
                 value['entry_maximum_exposure_pct']=str(quality_maximum) if isinstance(quality_maximum,Decimal) else None
-                value['entry_maximum_exposure_opening_exempt']=False
+                value['entry_maximum_exposure_opening_exempt']=True
                 value['entry_quality']=self.entry_provider.quality_status()
         if self.entry_provider is not None and self.entry_provider.evidence_recorder is not None:
             value['option_evidence']=self.entry_provider.evidence_recorder.status()
@@ -267,7 +267,8 @@ class RealExecutionHost:
             entry_ready=lambda:not self.deployment_hold and self._market_authorization_current() and guard.entry_ready(),
             signal_current=provider.signal_current,entry_admission=guard.permits,ledger=self.ledger,clock=self.clock,
             exit_session_provider=__import__('real_live_control').exit_official_session,entry_quote_provider=provider.entry_contract,
-            entry_cost=guard.estimated_cost,submission_receipts=RealSubmissionReceipts())
+            entry_cost=guard.estimated_cost,submission_receipts=RealSubmissionReceipts(),
+            entry_signal_source=provider.current_entry_source,pending_entry_quote_provider=provider.quote_contract)
         execution.exit_admission=guard.exit_permitted
         execution.exit_admission_rows=guard.exit_permitted
         execution.entry_requote_enabled=True

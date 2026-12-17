@@ -29,6 +29,16 @@ def sample():
 
 
 class TraceArchiveTests(TestCase):
+    def test_dispatch_handoff_and_entry_or_exit_claim_timing_keep_only_allowed_fields(self):
+        dispatch,_=sample()
+        for name in ('entry_dispatch_handoff','prepared_claim_take'):
+            dispatch[REQUEST]['stages'][name]=dict(started_at=T1,finished_at=T2,seconds=.2,body='PRIVATE')
+        result=compact_records(dispatch,{})
+        stages=next(r for r in result if r['trace_key']==REQUEST)['payload']['stages']
+        self.assertEqual(stages['entry_dispatch_handoff']['seconds'],.2)
+        self.assertEqual(stages['prepared_claim_take']['started_at'],T1)
+        self.assertNotIn('PRIVATE',json.dumps(result))
+
     def test_allowlist_removes_accounts_tokens_bodies_and_unbounded_quote_details(self):
         dispatch,attempts=sample();dispatch[REQUEST].update(account='PRIVATE',token='SECRET',body={'message':'SECRET'})
         dispatch[REQUEST]['stages']['order_http'].update(headers='SECRET',body='SECRET')

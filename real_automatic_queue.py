@@ -20,6 +20,7 @@ from real_entry_latency import phase
 PURPOSE='REAL_AUTOMATIC_QUEUE_V1'
 CURRENT_PLAN_READ_REVISION=1
 SCHEDULING_PUBLICATION_REVISION=1
+UNSENT_CLEANUP_REVISION=1
 
 
 class RealAutomationStore(EncryptedSchwabStore):
@@ -31,6 +32,43 @@ class RealAutomationStore(EncryptedSchwabStore):
 class RealAutomaticQueue:
     def __init__(self, *, store_factory=RealAutomationStore, clock=lambda:datetime.now(timezone.utc)):
         self.store_factory=store_factory;self.clock=clock;self._lock=RLock()
+        # Process-local proof only. A restart or an ambiguous send must never
+        # turn a durable SUBMITTING claim into permission to buy again.
+        self._unsent_cleanup={}
+
+    def _finish_unsent_cleanup(self,binding,execution):
+        if not self._unsent_cleanup:return
+        for token,owner in tuple(self._unsent_cleanup.items()):
+            account,plan_id,row_id,key=token
+            if account!=binding or owner is not execution:continue
+            # The preparing call already returned RealEntryNotDispatched and
+            # the original handler proved there was no journal row. Re-read
+            # now: a newly discovered request defeats this narrow proof.
+            journal=execution.ledger.requests(binding)
+            if not isinstance(journal,list):continue
+            if any(r.get('intent')==key or (r.get('entry_signal') or {}).get('key')==key for r in journal):
+                self._unsent_cleanup.pop(token,None);continue
+            def release(plan,row):
+                # Respect a successful-but-unacknowledged prior cleanup, a
+                # removal, a later claim, manual intervention or another plan.
+                if (row.get('state')!='SUBMITTING' or row.get('claim')!=key
+                        or row.get('request_id') or row.get('pending_retry_of')
+                        or key not in row.get('used_signals',[])
+                        or plan.get('entry_consumed')
+                        or (plan.get('first_entry_only') and plan.get('entry_owner')!=row_id)):
+                    return
+                expired=aware(self.clock())>=aware(datetime.fromisoformat(plan['session_close']))
+                row.update(state='EXPIRED' if expired else 'PAUSED' if plan['paused'] else 'ARMED',
+                    claim=None,local_cleanup_at=aware(self.clock()).isoformat(),
+                    local_cleanup_reason='PREPARATION_FAILED_BEFORE_DISPATCH')
+                # Keep the original signal spent. This recovery releases the
+                # queue; it does not retry a historical pulse or reset clocks.
+                if plan.get('first_entry_only'):plan['entry_owner']=None
+            try:self._change(binding,plan_id,row_id,release)
+            except RealOrderBlocked as error:
+                if str(error)!='LIVE_QUEUE_CHANGED':raise
+            except StopIteration:pass # selected row was removed/replaced
+            self._unsent_cleanup.pop(token,None)
 
     @staticmethod
     def _document(store):
@@ -248,6 +286,7 @@ class RealAutomaticQueue:
         scan_started=time.monotonic();scan_at=datetime.now(timezone.utc).isoformat()
         with self._lock:
             events=execution.poll() if monitor else []
+            self._finish_unsent_cleanup(binding,execution)
             plan=self.read_for_scheduling(binding)
             if not plan:return events
             now=aware(self.clock())
@@ -374,7 +413,14 @@ class RealAutomaticQueue:
                         if retry_same:item['used_signals'].remove(key)
                         if safe and current.get('first_entry_only') and not current.get('entry_consumed'):
                             current['entry_owner']=None
+                    cleanup_token=(binding,plan['id'],row['id'],key)
+                    # Retain proof BEFORE attempting the failing storage path.
+                    # Only this exact process/call, typed no-dispatch error and
+                    # absent journal qualify. No PREPARED/uncertain-row retry.
+                    if retry_same and request is None and len(self._unsent_cleanup)<100:
+                        self._unsent_cleanup[cleanup_token]=execution
                     self._change(binding,plan['id'],row['id'],failed)
+                    self._unsent_cleanup.pop(cleanup_token,None)
                     events.append(dict(id=row['id'],state='LIVE_NOT_DISPATCHED' if safe else 'LIVE_QUEUE_REQUIRES_REVIEW'))
                     if plan.get('first_entry_only'):return events
                     continue

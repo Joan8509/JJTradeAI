@@ -13,6 +13,111 @@ from schwab_option_order_request import prepare_option_limit
 
 
 class RealQueueTests(TestCase):
+    def failed_unsent_cleanup(self,*,after_save=False,error=None):
+        from real_execution_service import RealEntryNotDispatched
+        self.single_radar()
+        self.execution.enter.side_effect=error or RealEntryNotDispatched('REQUEST_EXPIRED')
+        original=self.queue._change;calls=0
+        def change(*args,**kwargs):
+            nonlocal calls
+            calls+=1
+            if calls==2:
+                if after_save:original(*args,**kwargs)
+                raise OSError('SYNTHETIC_TRANSIENT_QUEUE_WRITE_FAILURE')
+            return original(*args,**kwargs)
+        self.queue._change=change
+        try:
+            with self.assertRaises(OSError):self.step(self.any_company)
+        finally:self.queue._change=original
+        self.execution.enter.side_effect=None
+        return self.queue.read(journal.BINDING)
+
+    def test_failed_cleanup_releases_only_proven_unsent_claim_and_preserves_signal(self):
+        before=self.failed_unsent_cleanup();key=before['rows'][0]['claim']
+        self.assertEqual(before['rows'][0]['state'],'SUBMITTING')
+        self.queue.step(journal.BINDING,self.execution,Mock(return_value=None),monitor=False)
+        after=self.queue.read(journal.BINDING)
+        self.assertIsNone(after['entry_owner']);self.assertEqual(after['rows'][0]['state'],'ARMED')
+        self.assertIsNone(after['rows'][0]['claim']);self.assertIn(key,after['rows'][0]['used_signals'])
+        self.assertEqual(after['rows'][1],before['rows'][1])
+        for field in ('id','armed_at','session_open','session_close','history','entry_consumed'):
+            self.assertEqual(after[field],before[field])
+        self.execution.enter.assert_called_once()
+        self.assertFalse(self.queue._unsent_cleanup)
+
+    def test_released_claim_does_not_rebuy_same_signal_but_can_buy_other_company(self):
+        self.failed_unsent_cleanup()
+        self.step(self.any_company)
+        self.assertEqual(self.execution.enter.call_count,2)
+        self.assertTrue(self.execution.enter.call_args.kwargs['draft'].contract.startswith('MSFT'))
+
+    def test_cleanup_after_restart_has_no_process_proof_and_never_releases_claim(self):
+        before=self.failed_unsent_cleanup()
+        self.queue=RealAutomaticQueue(store_factory=lambda:self.vault,clock=lambda:self.now)
+        self.step(self.any_company)
+        self.assertEqual(self.queue.read(journal.BINDING),before)
+        self.execution.enter.assert_called_once()
+
+    def test_cleanup_does_not_release_after_generic_ambiguous_error(self):
+        before=self.failed_unsent_cleanup(error=TimeoutError())
+        self.step(self.any_company)
+        self.assertEqual(self.queue.read(journal.BINDING),before)
+        self.execution.enter.assert_called_once()
+
+    def test_cleanup_new_journal_request_or_recovery_intent_defeats_absence_proof(self):
+        for use_retry in (False,True):
+            with self.subTest(retry=use_retry):
+                self.setUp();before=self.failed_unsent_cleanup();key=before['rows'][0]['claim']
+                self.execution.ledger.requests.return_value=[dict(intent='OTHER' if use_retry else key,
+                    entry_signal=dict(key=key),state='SUBMITTING',broker_id=None)]
+                self.step(self.any_company)
+                self.assertEqual(self.queue.read(journal.BINDING),before)
+                self.execution.enter.assert_called_once()
+
+    def test_cleanup_respects_pause_without_disabling_exit_monitor(self):
+        self.failed_unsent_cleanup();self.queue.pause(journal.BINDING)
+        self.step(self.any_company)
+        plan=self.queue.read(journal.BINDING)
+        self.assertTrue(plan['paused']);self.assertIsNone(plan['entry_owner'])
+        self.assertEqual(plan['rows'][0]['state'],'PAUSED')
+        self.execution.enter.assert_called_once();self.assertTrue(self.execution.poll.called)
+
+    def test_cleanup_cannot_extend_session_or_drop_original_used_signal(self):
+        before=self.failed_unsent_cleanup();self.now=self.end
+        self.step(self.any_company)
+        plan=self.queue.read(journal.BINDING)
+        self.assertEqual(plan['rows'][0]['state'],'EXPIRED');self.assertIsNone(plan['entry_owner'])
+        self.assertEqual(plan['rows'][0]['used_signals'],before['rows'][0]['used_signals'])
+        self.execution.enter.assert_called_once()
+
+    def test_cleanup_does_not_override_changed_owner_or_plan(self):
+        for changed_plan in (False,True):
+            with self.subTest(plan=changed_plan):
+                self.setUp();self.failed_unsent_cleanup()
+                plan=self.vault.data['profiles'][journal.BINDING]
+                if changed_plan:plan['id']='new-plan'
+                else:plan['entry_owner']='new-owner'
+                before=deepcopy(plan);self.step(self.any_company)
+                self.assertEqual(self.queue.read(journal.BINDING),before)
+                self.execution.enter.assert_called_once()
+
+    def test_cleanup_storage_failure_keeps_proof_without_sending_any_order(self):
+        self.failed_unsent_cleanup();original=self.queue._change
+        self.queue._change=Mock(side_effect=OSError('SYNTHETIC'))
+        try:
+            with self.assertRaises(OSError):self.step(self.any_company)
+            self.assertTrue(self.queue._unsent_cleanup)
+        finally:self.queue._change=original
+        self.queue.step(journal.BINDING,self.execution,Mock(return_value=None),monitor=False)
+        self.assertIsNone(self.queue.read(journal.BINDING)['entry_owner'])
+        self.execution.enter.assert_called_once()
+
+    def test_already_committed_cleanup_is_not_repeated_after_lost_write_ack(self):
+        before=self.failed_unsent_cleanup(after_save=True)
+        self.queue.step(journal.BINDING,self.execution,Mock(return_value=None),monitor=False)
+        self.assertEqual(self.queue.read(journal.BINDING),before)
+        self.execution.enter.assert_called_once();self.assertFalse(self.queue._unsent_cleanup)
+
     def test_slow_optional_hint_does_not_hold_full_validation_or_authorize_purchase(self):
         from threading import Event
         from real_entry_signal_hints import BoundedSignalHints

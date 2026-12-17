@@ -6,21 +6,20 @@ voluntaria a los porcentajes fijos, sin cambiar las selecciones existentes.
 
 Se calcula sobre el costo medio confirmado del contrato y cotizaciones Bid
 actuales de ese mismo contrato. Espera el cierre de la compra para fijar su
-costo. Desde la revision2 autorizada03Dic, activa un primer piso de proteccion
-del5% al superar el umbral5 redondeado hacia arriba por al menos un tick valido.
-Si no existe metadata de incremento, exige Bid estrictamente superior al5%
-exacto, sin inventar tick. El primer toque5 no activa ni vende; despues de
-armarse, un retroceso al piso o por debajo solicita venta alBid disponible.
-Para contratos baratos la rejilla puede representar un porcentaje superior
-al5% nominal. Porcentaje sobre prima antes de comisiones, no ganancia neta.
-
-Si el primer cruce del 10% no deja un tick adicional disponible, solicita
-la venta inmediatamente, incluso si ya habia un piso5. Si deja margen, activa
-el nivel 10% y deja continuar.
-Al superar los siguientes niveles activa 20%, 30%, etc.; solicita venta al
-volver al ultimo nivel activado. No usa cotizaciones futuras para decidir.
+costo. Desde la revision5 autorizada16Dic: al superar estrictamente +2,5%
+activa proteccion al precio de compra (0% bruto). El toque exacto2,5 no arma.
+Al alcanzar +10% redondeado hacia arriba al tick valido, sube el piso a+5%
+y deja continuar; no vende inmediatamente al primer toque10. Al alcanzar
++15%, protege +10%; +20% protege +15%; +25% protege +20%, y asi cada5 puntos.
+Ejemplo8/4/15: sigue abierta al retroceder a4 y luego arma10.
+0bruto no significa resultado netocero tras costes y ejecucion.
+Esta tabla sustituye la escalera superior previa. Solicita venta al volver
+al piso activado; no usa cotizaciones futuras para decidir.
 Si falta el incremento de precio, utiliza el porcentaje exacto como referencia
 y los precios Bid observados para la orden, sin inventar un tick.
+Una cotizacion repetida en el maximo no es retroceso, aunque el redondeo
+del piso coincida con ese precio en contratos baratos o costo medio fraccional.
+Exige Bid inferior al maximo observado y en el piso o por debajo para salir.
 
 El ejecutor de la VPS vigila los escalones; no coloca una venta fija del 10%
 en Schwab para esta modalidad. Conserva el stop local del 20%, que tiene
@@ -33,10 +32,12 @@ de vender el remanente. Un envio incierto no se duplica.
 Estado de escalones y disparador persistidos bajo el mutex del diario antes
 del envio. Reconectar no baja el nivel guardado. Mantiene la deteccion de
 cierres manuales y la exclusion del resto de companias tras la primera entrada.
-La seleccion exige un ejecutor que publique step_profit_revision=2. El estado
-persistido anterior conserva sus pisos10/20/30 sin reducirlos a5; una cotizacion
+La seleccion exige un ejecutor que publique step_profit_revision=5. El estado
+persistido anterior conserva todos sus pisos, incluido5, sin reducirlos a0; una cotizacion
 duplicada/vieja no migra ni dispara. No se arma retroactivamente desde un pico
-viejo que no tenia proteccion5. Nuevas cotizaciones migran revision del estado.
+viejo. floor_bid=None significa no armado; floor_bid persistido con floor_pct0
+significa equilibrio protegido. El diario registra esa activacion aunque el
+porcentaje siga siendo0. Nuevas cotizaciones migran revision del estado.
 
 Refuerzo20Nov: si una venta escalonada queda incierta o pendiente de confirmacion,
 el monitor conserva un estado visible entre ciclos y el canal de avisos lo

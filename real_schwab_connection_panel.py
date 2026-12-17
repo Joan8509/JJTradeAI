@@ -30,8 +30,12 @@ def render_preventive_status(states=None):
     names=[label for key,label in (('data','JJTradeAI-Datos'),('account','JJTradeAI-Cuenta'))
         if (profiles.get(key) or {}).get('renewal_recommended')]
     if names:
-        st.warning('Renovación preventiva recomendada: '+', '.join(names)+'. La autorización tiene cinco días o más; no es una fecha de vencimiento confirmada.')
-        st.button('Revisar conexión para renovar',key='real_preventive_reconnect',on_click=_open_reconnect)
+        if all((states or {}).get(p)=='CURRENT' for p in ('data','account')):
+            st.caption('Recordatorio preventivo opcional: '+', '.join(names)+
+                ' tiene una autorización de cinco días o más. Sigue autorizada; no necesitas reconectarla ahora para operar.')
+        elif not any((states or {}).get(p)=='REAUTHORIZE' for p in ('data','account')):
+            st.caption('La autorización de '+', '.join(names)+
+                ' tiene cinco días o más. Su antigüedad no confirma que esté vencida; espera la comprobación actual.')
     last=value.get('last_notice') or {}
     if last.get('state') in ('CLAIMED','UNCONFIRMED'):
         st.warning('El último aviso preventivo de Telegram no tiene entrega confirmada. Revisa aquí el estado de conexión.')
@@ -64,6 +68,37 @@ def connection_states(status, account_error=None):
     account = ('REAUTHORIZE' if auth=='REAUTHORIZE' or 'LIVE_ACCOUNT_REAUTHORIZE' in blockers or account_error in errors or any(code in errors for code in blockers) else
                'CURRENT' if auth=='CURRENT' or (auth is None and status.get('account_current') is True) else 'UNKNOWN')
     return data, account
+
+
+def connection_summary(data,account):
+    """Display only. Never infers expiry from age or grants trading readiness."""
+    labels={'data':'JJTradeAI-Datos','account':'JJTradeAI-Cuenta'}
+    states=dict(data=data,account=account)
+    required=[p for p in ('account','data') if states[p]=='REAUTHORIZE']
+    if required:
+        names=' y '.join(labels[p] for p in required)
+        return dict(severity='error',required=required,
+            text='Necesitas reconectar: '+names+'. Las compras automáticas están bloqueadas hasta reconectar.')
+    if data==account=='CURRENT':
+        return dict(severity='success',required=[],
+            text='No necesitas reconectar ninguna cuenta. JJTradeAI-Cuenta y JJTradeAI-Datos están autorizadas.')
+    names=' y '.join(labels[p] for p in ('account','data') if states[p]!='CURRENT')
+    return dict(severity='info',required=[],
+        text='Comprobando conexión: '+names+'. Todavía no hay una autorización vencida confirmada; no reconectes por este mensaje.')
+
+
+def current_account_error(inventory,status,*,now=None):
+    """Only a just-completed account-tab failure may supplement unknown status."""
+    if status.get('account_authorization_state') in ('CURRENT','REAUTHORIZE') or status.get('account_current'):
+        return None
+    if not isinstance(inventory,dict) or inventory.get('state') not in ('AUTHORIZATION_REQUIRED','REAUTHORIZATION_REQUIRED'):
+        return None
+    try:
+        at=datetime.fromisoformat(inventory['checked_at'].replace('Z','+00:00'))
+        age=((now or datetime.now(timezone.utc))-at).total_seconds()
+        if 0<=age<5:return inventory['state']
+    except (KeyError,AttributeError,TypeError,ValueError):pass
+    return None
 
 
 def current_plan(status):
@@ -110,17 +145,11 @@ def render_schwab_connection_status():
     reader = st.session_state.get('real_account_reader')
     inventory = getattr(reader, 'inventory', None)
     # An old account-tab error cannot override a fresh successful host check.
-    error = inventory.get('state') if isinstance(inventory, dict) and status.get('account_authorization_state') not in ('CURRENT','REAUTHORIZE') and not status.get('account_current') else None
+    error = current_account_error(inventory,status)
     data, account = connection_states(status, error)
-    labels = {'CURRENT': 'autorizada', 'REAUTHORIZE': 'requiere autorización', 'UNKNOWN': 'pendiente de comprobar'}
-    text = 'Conexión Schwab · Datos: '+labels[data]+' · Cuenta: '+labels[account]
-    missing = 'REAUTHORIZE' in (data, account)
-    if missing:
-        st.error(text+'. Las compras automáticas están bloqueadas hasta reconectar.')
-    elif data == account == 'CURRENT':
-        st.success(text)
-    else:
-        st.info(text)
+    summary=connection_summary(data,account)
+    missing=bool(summary['required'])
+    getattr(st,summary['severity'])(summary['text'])
     render_preventive_status(dict(data=data,account=account))
     from real_readiness import readiness
     operation=readiness(status,current_plan(status))
@@ -141,7 +170,16 @@ def render_schwab_connection_status():
         key='real_reconnect_open',on_change='rerun')
     if not panel.open:return
     with panel:
+        if not missing:
+            st.caption('Reconexión manual opcional. No necesitas usar estos botones cuando ambas conexiones están autorizadas.')
         st.caption('Abre estos enlaces en el navegador de la VPS. Desde el teléfono o tu PC, entra primero al escritorio remoto de la VPS. Escribe tu usuario y contraseña únicamente en la página oficial de Schwab.')
         st.caption('Reconectar conserva tu selección y tu cola. Si estaban activas, podrán operar ante una nueva señal válida al recuperar la autorización.')
-        _control('data', 'JJTradeAI-Datos')
-        _control('account', 'JJTradeAI-Cuenta')
+        profiles=summary['required'] if missing else ['account','data']
+        for profile in profiles:
+            label='JJTradeAI-Cuenta' if profile=='account' else 'JJTradeAI-Datos'
+            st.write('Reconecta '+label if missing else label)
+            _control(profile,label)
+        if len(profiles)==1:
+            other='JJTradeAI-Datos' if profiles[0]=='account' else 'JJTradeAI-Cuenta'
+            if (data if profiles[0]=='account' else account)=='CURRENT':
+                st.caption(other+' ya está autorizada; no necesitas reconectarla.')

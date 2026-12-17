@@ -101,6 +101,6 @@ class ReauthorizationPanelTests(unittest.TestCase):
         app = AppTest.from_function(panel_page, default_timeout=25).run()
         self.assertEqual(len(app.exception), 0)
         self.assertTrue(any('compras automáticas están bloqueadas' in item.value for item in app.error))
-        self.assertEqual(len(app.get('link_button')), 2)
+        self.assertEqual(len(app.get('link_button')), 1)
         self.assertEqual(len(app.button),0)
         self.assertTrue(any('navegador de la VPS' in item.value for item in app.caption))

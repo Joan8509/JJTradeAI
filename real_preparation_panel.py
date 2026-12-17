@@ -295,8 +295,8 @@ def _queue(service,reader,reference,binding):
                 if position['target']=='STEP10':
                     step=position.get('step_profit') or {}
                     st.caption('Salida escalonada en trámite.' if step.get('triggered') else
-                        'Nivel de salida activo: '+str(step['floor_pct'])+'% · Vigilado por la VPS.' if step.get('floor_pct') else
-                        'Esperando superar el +5% con margen para activar la protección · Vigilado por la VPS.')
+                        'Nivel de salida activo: '+str(step['floor_pct'])+'% · Vigilado por la VPS.' if step.get('floor_bid') is not None else
+                        'Esperando superar el +2,5% para proteger el precio de compra · Vigilado por la VPS.')
                 if st.button('Cerrar esta posición en REAL',key='real_close_'+position['id'],
                         disabled=position.get('external_close_pending',False),width='stretch'):
                     try:
@@ -373,11 +373,11 @@ def _editor(service,binding):
         or 'LIVE_ACCOUNT_REAUTHORIZE' in status.get('blockers',[]))
     if account_reauthorize:ready=False
     if any(r['target']=='STEP10' for r in payload):
-        st.info('Ganancia escalonada: al superar el +5% con margen, activa un primer piso del +5%. '
-            'Si retrocede a ese piso, solicita vender; si continúa, conserva los niveles 10% → 20% → 30%… '
-            'El cierre al 10% sin continuación se mantiene. La VPS vigila y envía la venta al retroceso, '
+        st.info('Ganancia escalonada: al superar +2,5%, activa un piso del 0% bruto (precio de compra). '
+            'Al alcanzar +10%, protege +5%; al alcanzar +15%, protege +10%; +20% protege +15%, y así cada 5 puntos. '
+            'La VPS vigila y envía la venta al retroceso, '
             'sin una venta fija esperando en Schwab. Stop del 20%. El precio ejecutado puede variar respecto al nivel.')
-        step_ready=(status.get('worker') or {}).get('step_profit_revision')==2
+        step_ready=(status.get('worker') or {}).get('step_profit_revision')==5
         if not step_ready:
             ready=False
             st.warning('Ganancia escalonada: esperando que el ejecutor confirme esta modalidad antes de activarla.')

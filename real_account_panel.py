@@ -24,6 +24,16 @@ def _stamp(value):
     except (ValueError,TypeError):return 'sin comprobar'
 
 
+def _render_read_failure(code):
+    if code in ('AUTHORIZATION_REQUIRED','REAUTHORIZATION_REQUIRED'):
+        from real_schwab_connection_panel import current_status,connection_states
+        if connection_states(current_status())[1]=='CURRENT':
+            st.info('JJTradeAI-Cuenta ya está autorizada. Este resultado corresponde a una consulta anterior. '
+                'Pulsa «Consultar conexión y cuentas» para actualizar la lista; no necesitas reconectar.')
+            return
+    st.warning(MESSAGES.get(code,MESSAGES['ACCOUNT_READ_UNAVAILABLE']))
+
+
 def _register_account_read(reader,reference):
     """Accept a completed verified read on the UI thread, without another GET."""
     st.session_state.pop('real_account_connection_error',None)
@@ -107,7 +117,7 @@ def render_real_account_panel():
         return
     st.caption('Última consulta de cuentas: '+_stamp(inventory['checked_at']))
     if inventory['state']!='ACCOUNTS_READABLE':
-        st.warning(MESSAGES.get(inventory['state'],MESSAGES['ACCOUNT_READ_UNAVAILABLE']))
+        _render_read_failure(inventory['state'])
         return
     choices={row['ref']:row['label'] for row in inventory['choices']}
     if not choices:
@@ -127,7 +137,7 @@ def render_real_account_panel():
     result=reader.snapshot
     if not result or result.get('reference')!=reference:return
     if result['state']!='ACCOUNT_READABLE':
-        st.warning(MESSAGES.get(result['state'],MESSAGES['ACCOUNT_READ_UNAVAILABLE']));return
+        _render_read_failure(result['state']);return
     st.success(result['account_label']+' · Lectura verificada')
     try:shared=reader.preparation_binding(reference)==st.session_state.get('real_account_connected_binding')
     except Exception:shared=False

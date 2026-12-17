@@ -52,8 +52,10 @@ class BollingerStudyTests(unittest.TestCase):
 
     def test_replay_does_not_use_future_partial_candle_close(self):
         dates = pd.date_range("2026-10-08T13:30:00Z", periods=330, freq="min")
-        prices = [100.+(i//15 % 2)*.1 for i in range(330)]
-        prices[305:310] = [103.]*5
+        # Keep this causality fixture eligible under the current minimum
+        # prior width and BOTH-band expansion rules, independently of timing.
+        prices = [99.+(i//15 % 2)*2 for i in range(330)]
+        prices[305:310] = [106.]*5
         bars = pd.DataFrame({"date": dates, "open": prices, "high": prices, "low": prices, "close": prices, "volume": 10})
         full = replay_events(bars, symbol="TEST", provider="ALPACA", feed="iex")
         partial = replay_events(bars.iloc[:310], symbol="TEST", provider="ALPACA", feed="iex")

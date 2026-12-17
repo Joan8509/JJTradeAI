@@ -5,6 +5,7 @@ import math,re
 REVISION=1
 KEY=re.compile(r'(?:[a-f0-9]{32}|REAL:[a-f0-9]{64})\Z')
 STAGES=frozenset(('prepare_entry','queue_scan','queue_claim','submission_grant','journal_claim','journal_prepare_claim',
+    'entry_dispatch_handoff','prepared_claim_take',
     'transport_initial_guard','authorization','rate_wait','transport_final_guard','order_http',
     'order_get','order_reconcile','exit_journal','exit_snapshot','exit_check',
     'order_get_max','order_reconcile_max','exit_journal_max','exit_snapshot_max','exit_check_max',

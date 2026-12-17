@@ -149,7 +149,9 @@ class SignalReferenceLatencyTests(unittest.TestCase):
             'timing_revision','bar_storage_revision','reference_scope_fence_revision',
             'breakout_clock_revision','breakout_window_seconds','breakout_clock_sha256','market_wakeup_revision',
             'reference_recovery_revision','reference_recovery_sha256','delayed_evidence_revision',
-            'candle_audit_revision','bar_storage_busy_retry_revision','async_reference_inputs_revision','reference_inputs_sha256'})
+            'candle_audit_revision','bar_storage_busy_retry_revision','async_reference_inputs_revision','reference_inputs_sha256',
+            'session_reference_warmup_revision','closed_period_reference_revision','closed_period_reference_sha256'})
+        self.assertEqual(receipt['session_reference_warmup_revision'],0)
         self.assertEqual(receipt['strategy_version'],bollinger_tick_stream.STRATEGY_VERSION)
         self.assertEqual(receipt['minimum_band_expansion_pct'],3)
         self.assertEqual(receipt['minimum_prior_bandwidth_pct'],.75)

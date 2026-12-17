@@ -1,5 +1,36 @@
 # Referencias auxiliares del detector - diciembre2026
 
+## Periodos cerrados sin ultimo minuto - 15 diciembre
+
+La ausencia del ultimo minuto exacto no permite usar sin prueba una fila local
+anterior. ReferenceRecovery revision3 solicita el periodo completo al mismo
+proveedor/feed. Tras recibir toda la respuesta y guardar solo minutos reales
+faltantes, registra su ultimo timestamp/cierre si coincide con la fila local
+actual, dentro de una transaccion corta sin HTTP. El recibo identifica fuente,
+simbolo, periodo y fecha de consulta posterior al cierre. No crea minutos.
+
+ReferenceReader revision3 y el lector sincrono verifican ese recibo cuando
+falta el minuto exacto. Cambio del ultimo timestamp/cierre local lo invalida;
+un periodo vacio sigue bloqueado. No se cambia apertura, scope ni los veinte
+periodos, condiciones de Bollinger, relojes, precios frescos o deduplicacion.
+La recuperacion no emite senales: un nuevo tick vigente debe evaluarse por el
+hilo ordenado. Se conserva el recuperador limitado existente, sin REST nuevo
+en el camino de entrada. Carga efectiva y validacion: CURRENT_CONTEXT/diario.
+
+## Preparacion antes de apertura - 14 diciembre
+
+Se prepara el calendario del dia NY actual y siguiente al arrancar y cada
+segundo en el loop existente. El precio no dispara la primera solicitud del
+nuevo dia tras un fin de semana. Las llamadas poll son no bloqueantes y usan
+el mismo pool acotado; no agregan SQL o HTTP al hilo de precios. No cambian el
+calendario aplicado a la geometria: observe sigue consultando su dia exacto.
+
+La preparacion no borra missed_openings ni revive velas perdidas, no publica
+senales desde un hilo auxiliar y no sustituye precios tardios por apertura.
+Si la lectura no esta lista, los rechazos existentes siguen vigentes. Recibos
+y timing indican session_reference_warmup_revision1; no inferir carga desde
+este documento. Estado comprobado en CURRENT_CONTEXT y registro diario.
+
 El collector de produccion activa ReferenceInputs al crear el worker rapido.
 Calendario oficial, veinte cierres requeridos, apertura oficial recuperada y
 relojes durables se consultan en cuatro hilos auxiliares fijos. Sus conexiones

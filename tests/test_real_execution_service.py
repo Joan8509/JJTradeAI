@@ -13,6 +13,12 @@ from tests import test_schwab_option_order_request as options
 
 
 class RealExecutionCycleTests(TestCase):
+    def test_empty_monitor_reads_missing_publication_without_creating_a_journal(self):
+        self.assertIsNone(self.vault.data)
+        self.assertEqual(self.service.monitor_positions(),[])
+        self.assertIsNone(self.vault.data)
+        self.gateway.submit.assert_not_called()
+
     def setUp(self):
         self.now=options.NOW;self.bid='.95';self.ask='1';self.ready=True
         self.vault=journal.Vault();self.ledger=RealOrderLedger(lambda:self.vault,lambda:self.now)
@@ -89,10 +95,43 @@ class RealExecutionCycleTests(TestCase):
         buy=self.own();self.bid='1.21';self.ask='1.22';close=self.service.poll()[-1]
         self.broker(close,2,'FILLED','1.21');self.service.observe_orders()
         self.service.exit_observations[buy['contract']]=dict(parent_id=buy['id'])
-        with patch.object(self.ledger,'requests',wraps=self.ledger.requests) as reads,patch.object(self.service,'_exit') as exit:
+        with patch.object(self.ledger,'requests',wraps=self.ledger.requests) as reads,patch.object(self.service,'_exit') as exit,patch.object(self.ledger,'display_requests',wraps=self.ledger.display_requests) as scheduling:
             self.assertEqual(self.service.monitor_positions(),[])
-        reads.assert_called_once();exit.assert_not_called()
+        scheduling.assert_called_once();reads.assert_not_called();exit.assert_not_called()
         self.assertNotIn(buy['contract'],self.service.exit_observations)
+
+    def test_exit_reloads_manual_hold_from_current_parent_before_quote_or_sale(self):
+        owned=self.own();parent=next(r for r in self.ledger.requests(journal.BINDING) if r['id']==owned['id'])
+        self.vault.data['requests'][owned['id']]['external_close_hold']=True
+        self.service.quote_contract=Mock(side_effect=AssertionError('QUOTE_AFTER_MANUAL_HOLD'))
+        calls=self.gateway.submit.call_count
+        self.assertIsNone(self.service._exit(parent))
+        self.service.quote_contract.assert_not_called()
+        self.assertEqual(self.gateway.submit.call_count,calls)
+
+    def test_exit_uses_newly_latched_stop_instead_of_parent_from_scheduling_snapshot(self):
+        owned=self.own();parent=next(r for r in self.ledger.requests(journal.BINDING) if r['id']==owned['id'])
+        self.ledger.trigger_exit(journal.BINDING,owned['id'],'STOP')
+        # The trigger remains latched even though the latest Bid has recovered.
+        self.bid='.95';self.ask='1'
+        sale=self.service._exit(parent)
+        self.assertEqual(sale['instruction'],'SELL_TO_CLOSE')
+        self.assertEqual(sale['quantity'],2)
+        self.assertEqual(sale['limit'],'0.95')
+
+    def test_open_exit_keeps_locked_parent_read_and_advisory_scheduling_separate(self):
+        self.own()
+        with patch.object(self.ledger,'requests',wraps=self.ledger.requests) as reads,patch.object(self.ledger,'display_requests',wraps=self.ledger.display_requests) as scheduling:
+            self.assertEqual(self.service.monitor_positions(),[])
+        scheduling.assert_called_once();reads.assert_called_once()
+
+    def test_exit_refuses_parent_missing_from_current_owned_journal(self):
+        owned=self.own();parent=next(r for r in self.ledger.requests(journal.BINDING) if r['id']==owned['id'])
+        self.service.quote_contract=Mock(side_effect=AssertionError('QUOTE_WITHOUT_CURRENT_PARENT'))
+        with patch.object(self.ledger,'requests',return_value=[]):
+            with self.assertRaisesRegex(RealOrderBlocked,'LIVE_EXIT_PARENT_NOT_CURRENT'):
+                self.service._exit(parent)
+        self.service.quote_contract.assert_not_called()
 
     def test_stop_uses_current_bid_and_is_latched_across_restart(self):
         buy=self.own();self.bid='.75';self.ask='.77'

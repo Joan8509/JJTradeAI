@@ -65,8 +65,11 @@ def record_ingest_revision(database,*,async_references=False):
             'minimum_band_expansion_pct': MINIMUM_BAND_EXPANSION_PCT,
             'minimum_prior_bandwidth_pct': MINIMUM_PRIOR_BANDWIDTH_PCT,
             'prior_bandwidth_revision': PRIOR_BANDWIDTH_REVISION,
-            'reference_recovery_revision': 2,
+            'reference_recovery_revision': 3,
+            'closed_period_reference_revision': 1,
+            'closed_period_reference_sha256':hashlib.sha256(Path(__file__).with_name('bollinger_period_close.py').read_bytes()).hexdigest(),
             'async_reference_inputs_revision':1 if async_references else 0,
+            'session_reference_warmup_revision':1 if async_references else 0,
             'reference_inputs_sha256':hashlib.sha256(Path(__file__).with_name('bollinger_reference_inputs.py').read_bytes()).hexdigest(),
             'reference_recovery_sha256': hashlib.sha256(Path(__file__).with_name('bollinger_reference_recovery.py').read_bytes()).hexdigest(),
             'expansion_source_sha256': hashlib.sha256(Path(__file__).with_name('bollinger_expansion.py').read_bytes()).hexdigest(),
@@ -88,6 +91,7 @@ def ingest_timing_snapshot(worker):
         max_seconds=dict(worker.max_stage_seconds),
         last_trade_queue_seconds=worker.last_trade_queue_seconds,
         reference_inputs=(worker.geometry.reference_inputs.status() if getattr(worker.geometry,'reference_inputs',None) is not None else dict(revision=0)),
+        session_reference_warmup_revision=1 if getattr(worker.geometry,'reference_inputs',None) is not None else 0,
         bar_storage_revision='ordered_async_bar_storage_v1',
         persistence_depth=worker.persistence.qsize(),
         candle_audit_failures=getattr(worker.publisher.repository,'candle_audit_failures',0),
@@ -243,6 +247,26 @@ class TickGeometry:
         self.strategy_memories = OrderedDict()
         self.reference_inputs=None;self.reference_epoch=0
 
+    def warm_session_references(self, now):
+        """Queue today/tomorrow's calendars before the first eligible trade.
+
+        Only fills the existing bounded asynchronous reference cache. Never
+        applies a session, clears missed openings, replays prices or grants a
+        clock. A pending/failed read still leaves observe's existing fence.
+        Tomorrow handles a collector connected on Sunday before Monday opens;
+        periodic warming handles later date rollovers and cache eviction.
+        """
+        if self.reference_inputs is None:return False
+        day=now.astimezone(NY).date()
+        try:
+            ready,_=self.reference_inputs.poll('session',(day,))
+            self.reference_inputs.poll('session',(day+timedelta(days=1),))
+            return ready
+        except Exception:
+            # Optional prefetch failure is not permission. The authoritative
+            # trade path still performs its own exact-day poll and validation.
+            return False
+
     def bar_affects_reference(self,bar,candle):
         if bar.timestamp==candle:return True
         if bar.timestamp>candle:return False
@@ -350,7 +374,8 @@ class TickGeometry:
                 if row is None:
                     return None
                 if period == previous_start and pd.Timestamp(row[0]) != pd.Timestamp(end-timedelta(minutes=1)):
-                    return None
+                    from bollinger_period_close import confirmed_period_close
+                    if not confirmed_period_close(db,self.feed,symbol,period,end,row):return None
                 closes.append(float(row[1]))
         return closes
 
@@ -662,7 +687,7 @@ class RealtimeBollingerWorker:
         if async_references:
             from bollinger_reference_inputs import ReferenceInputs,ReferenceReader
             self.geometry.reference_inputs=ReferenceInputs(ReferenceReader(database,feed,self.geometry.reference_scope))
-            self.geometry.reference_inputs.poll('session',(datetime.now(NY).date(),))
+            self.geometry.warm_session_references(datetime.now(UTC))
         self.feed, self.symbols = feed, tuple(symbols)
         self.queue, self.analysis = Queue(maxsize=4096), Queue(maxsize=2048)
         self.persistence=Queue(maxsize=2048)
@@ -782,8 +807,12 @@ class RealtimeBollingerWorker:
         patterns = {}
         urgent = False
         last_flush = time.monotonic()
+        next_session_warmup = 0.
         deferred = None
         while not self.finished.is_set():
+            if time.monotonic() >= next_session_warmup:
+                self.geometry.warm_session_references(self.geometry.now())
+                next_session_warmup = time.monotonic()+1.
             try:
                 if deferred is None:
                     kind, payload, received, callback = self.queue.get(timeout=.05)

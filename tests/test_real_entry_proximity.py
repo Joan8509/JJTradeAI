@@ -30,12 +30,47 @@ class EntryProximityTests(TestCase):
             r=measure(self.tick(side,beyond),'.75',maximum='5')
             self.assertFalse(r['passes']);self.assertEqual(r['rejection_code'],'ENTRY_BREAKOUT_TOO_EXTENDED')
 
-    def test_opening_exempts_only_minimum_in_both_dst_seasons(self):
+    def test_authorized_first_two_candles_exempt_both_minimum_and_maximum(self):
         for candle in ('2026-12-02T14:30:00Z','2026-12-02T14:45:00Z','2026-10-30T13:30:00Z','2026-10-30T13:45:00Z'):
             self.assertTrue(measure(self.tick(price='102.001',candle=candle),'.75',maximum='5')['passes'])
             r=measure(self.tick(price='102.101',candle=candle),'.75',maximum='5')
-            self.assertFalse(r['passes']);self.assertTrue(r['opening_exempt'])
-            self.assertFalse(r['maximum_opening_exempt'])
+            self.assertTrue(r['passes']);self.assertTrue(r['opening_exempt'])
+            self.assertTrue(r['maximum_opening_exempt'])
+            self.assertIsNone(r['maximum_pct']);self.assertEqual(r['configured_maximum_pct'],'5')
+
+    def test_opening_cap_exception_is_symmetric_and_later_candles_keep_cap(self):
+        for candle in ('2026-12-02T14:30:00Z','2026-12-02T14:45:00Z'):
+            for side,price in (('SUPERIOR','102.6'),('INFERIOR','99.4')):
+                self.assertTrue(measure(self.tick(side,price,candle),'.75',maximum='5')['passes'])
+        for candle in ('2026-12-02T15:00:00Z','2026-12-02T20:45:00Z','2026-10-30T14:00:00Z'):
+            for side,price in (('SUPERIOR','102.6'),('INFERIOR','99.4')):
+                r=measure(self.tick(side,price,candle),'.75',maximum='5')
+                self.assertFalse(r['passes']);self.assertFalse(r['maximum_opening_exempt'])
+                self.assertEqual(r['maximum_pct'],'5')
+
+    def test_exception_uses_official_candle_and_preserves_original_signal_objects(self):
+        from datetime import datetime,timezone
+        state={'detector_first_at':'2026-12-02T14:59:55+00:00'}
+        tick=self.tick(price='102.6',candle='2026-12-02T14:45:00Z')
+        deadline=datetime(2026,12,2,15,0,25,tzinfo=timezone.utc)
+        reader=Mock();reader._signal.return_value=(state,tick,deadline)
+        provider=RealOpportunities(Mock(),Mock(),signal_reader=reader,
+            clock=lambda:datetime(2026,12,2,15,0,tzinfo=timezone.utc),
+            post_opening_min_exposure_pct='.75',maximum_exposure_pct='5')
+        got=provider._entry_signal('AAPL')
+        self.assertIs(got[0],state);self.assertIs(got[1],tick);self.assertIs(got[2],deadline)
+        self.assertTrue(provider.quality_status()['AAPL']['maximum_opening_exempt'])
+
+    def test_opening_exception_never_bypasses_original_signal_failure(self):
+        reader=Mock();reader._signal.side_effect=ValueError('SIGNAL_ENTRY_WINDOW_EXPIRED')
+        provider=RealOpportunities(Mock(),Mock(),signal_reader=reader,
+            post_opening_min_exposure_pct='.75',maximum_exposure_pct='5')
+        with self.assertRaisesRegex(ValueError,'SIGNAL_ENTRY_WINDOW_EXPIRED'):provider._entry_signal('AAPL')
+        self.assertEqual(provider.quality_status(),{})
+
+    def test_weekend_cannot_gain_opening_cap_exception(self):
+        r=measure(self.tick(price='102.6',candle='2026-12-12T14:30:00Z'),'.75',maximum='5')
+        self.assertFalse(r['passes']);self.assertFalse(r['maximum_opening_exempt'])
 
     def test_geometry_uses_current_band_width(self):
         tick=self.tick(price='102.11')

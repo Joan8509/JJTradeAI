@@ -10,13 +10,16 @@ class RealEntryPreparation:
         self.queue=queue;self.binding=binding;self.market=market;self.clock=clock
         self.authorization_current=authorization_current
         self._retry_after={}
-        self._cursor=0;self._lock=Lock();self._status=dict(state='WAITING_FOR_ARMED_RADAR',prepared=0,revision=3,lead_minutes=30)
+        self._cursor=0;self._lock=Lock();self._status=dict(state='WAITING_FOR_ARMED_RADAR',prepared=0,revision=4,lead_minutes=30)
 
     def status(self):
         with self._lock:return dict(self._status)
 
     def step(self):
-        plan=self.queue.read(self.binding)
+        # Calendar warming carries no order authority. Use the fresh atomic
+        # publication without contending with entry's durable queue claim or
+        # copying the plan's archival history on every background turn.
+        plan=self.queue.read_for_scheduling(self.binding)
         now=aware(self.clock())
         if not plan or plan.get('paused') or plan.get('entry_owner') or plan.get('entry_consumed'):
             with self._lock:self._status.update(state='WAITING_FOR_ARMED_RADAR',ready_count=0,selected_count=0)

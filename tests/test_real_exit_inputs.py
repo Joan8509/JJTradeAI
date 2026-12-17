@@ -162,7 +162,10 @@ class OwnedPricesTests(TestCase):
         for bid,reason in (('.8','STOP'),('1.10','STEP')):
             with self.subTest(reason=reason):
                 f=cycle.RealExecutionCycleTests();f.setUp();self.addCleanup(f.doCleanups)
-                buy=f.own(target='STEP10');f.now+=timedelta(seconds=1);f.bid=bid;f.ask=str(float(bid)+.02)
+                buy=f.own(target='STEP10')
+                f.now+=timedelta(seconds=1)
+                if reason=='STEP':f.ledger.observe_step_profit(f.service.binding,buy['id'],bid='1.25',quote_at=f.now.isoformat(),increment='.01')
+                f.now+=timedelta(seconds=1);f.bid=bid;f.ask=str(float(bid)+.02)
                 prices=OwnedPositionPrices(f.ledger,f.service.binding,f.quote,clock=lambda:f.now)
                 calendar=ExitCalendar(lambda now:(now-timedelta(hours=1),f.end),clock=lambda:f.now)
                 calendar.step();f.service.exit_session_provider=calendar.session;f.service.quote_contract=prices.current

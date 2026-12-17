@@ -1,5 +1,109 @@
 # Reglas estables de JJTrade AI
 
+16Dic2026 noche: mejora autorizada de continuidad de entrada. Tras el claim
+de cola, la fuente capturada durante preparacion puede sustituirse SOLO por
+otra lectura autoritativa calificada de la MISMA identidad, primer reloj y
+fin de sesion. Timestamp no retrocede; debe conservar frescura3s y ventana
+original30s/draft. Reutiliza el chequeo existente sin HTTP de mercado, nuevo
+preview ni renovacion del plazo; guardas antes/despues de OAuth siguen actuales.
+La vigilancia asincrona de BUY pendiente usa lector exacto propio: no el de
+salidas, que deliberadamente solo publica posiciones con fills. Mantiene
+limites de frecuencia y recuperacion unica tras cancelacion confirmada sin
+fills; parcial, incierto o pausa no habilitan duplicados. No cambia BBV,
+exenciones09:30/09:45, contratos/fondos/preview, STEP5 ni STOP20. Marcas
+entry_source_refresh_revision1/pending_entry_quote_reader_revision1. Pruebas
+y carga efectiva exclusivamente CURRENT_CONTEXT/diario.
+
+16Dic2026: usuario autoriza STEP revision5: +10 protege +5, +15 protege +10,
++20 protege +15, +25 protege +20 y asi sucesivamente cada5 puntos. Sustituye
+la escalera superior anterior; conservar armado inicial estrictamente >2.5
+con piso0 bruto, sin cambiarlo por un piso2.5. Pisos guardados nunca bajan;
+sin retroarmado por picos anteriores, sin migrar con quotes viejas/duplicadas.
+Incremento valido congela redondeo al alza; no inventar tick ausente. Salida
+exige retroceso real y Bid al piso o inferior. STOP20 y controles intactos.
+Verificacion de carga efectiva exclusivamente en CURRENT_CONTEXT/diario.
+
+15Dic2026: usuario autoriza STEP revision4: solo cambia el armado inicial
+de equilibrio bruto a Bid estrictamente superior a coste*1.025 (antes1.05).
+Piso0 es precio de compra, antes de comisiones, no garantia de fill o neto0.
+Alcanzar10 sigue armando5; escalera superior, STOP20 y controles intactos.
+No retroarmar desde pico antiguo; no bajar pisos persistidos; timestamps
+viejos/duplicados no arman ni disparan. Carga efectiva solo CURRENT/diario.
+
+15Dic2026: cuando no existe minuto final exacto, el cierre anterior inmediato
+solo puede proceder de un periodo completo consultado al mismo proveedor/feed
+por ReferenceRecovery. El recibo durable debe concordar con el ultimo minuto
+y cierre canonicos ACTUALES del mismo simbolo/periodo; dato posterior o cambio
+de cierre invalida la prueba. No sintetiza minutos ni completa periodos vacios.
+Los veinte periodos, apertura real, scope, geometria, relojes originales3s/30s,
+deduplicacion y controles de orden permanecen. Sin HTTP inline ni senales desde
+recuperacion; solo el hilo ordenado con nuevo precio vigente evalua entradas.
+ReferenceReader/recovery revision3; prueba closed_period_reference_revision1.
+Carga efectiva y comprobaciones exclusivamente en CURRENT_CONTEXT/diario.
+
+15Dic2026: proyeccion de filas del diario en requests() conserva el mismo
+bloqueo de escritor y comprueba SID/ciphertext completo ACTUAL en cada lectura.
+Solo copia todas las solicitudes propias, incluidas retenciones, reservas y
+estados inciertos; valida purpose/requests/events y conserva historial intacto.
+No copiar eventos archivados ni otras cuentas no permite omitir una orden de
+la cuenta seleccionada. load() completo sigue aislado; sin TTL, mtime o fallback
+a resultados anteriores. Las dos guardas antes/despues OAuth, 3s/30s, fondos,
+preview, STOP20/STEP3 y BBV quedan vigentes. Marca de ejecutor
+journal_request_projection_revision1; pruebas y carga solo CURRENT/diario.
+
+14Dic2026: autorizacion actual STEP revision3 sustituye SOLO los primeros
+pisos de revision2: Bid estrictamente >coste*1.05 arma0 bruto; alcanzar10
+redondeado al tick arma5. No venta inmediata al tocar10. Desde20 escalera
+superior anterior, pisos guardados nunca bajan. floor_bidNone sin armar;
+floor_pct0 con floor_bid persistido si protege. STOP20 y controles intactos.
+Si piso redondeado coincide con pico, cotizaciones planas al pico no disparan;
+STEP exige retroceso bajo pico y al piso o inferior. Sin espera adicional.
+Carga y pruebas efectivas solo CURRENT_CONTEXT/diario.
+
+14Dic2026: la agenda inicial del monitor de salida usa la publicación atómica
+actual del diario sin mutex de escritor. No es autoridad para vender: _exit
+lee con bloqueo y usa el padre ACTUAL de esa lectura; conserva guardas de
+transporte, reservas, cantidad, retenciones, sesión, Bid, STOP20 y STEP.
+Un padre ausente impide vender. Marca exit_scheduling_publication_revision1.
+Preparación de calendario revision4 usa publicación actual de cola sin mutex
+ni historial, solo como agenda; sin TTL ni permiso de orden. Carga/pruebas
+efectivas se documentan únicamente en CURRENT_CONTEXT y el diario.
+
+14Dic2026, limpieza decola tras preparacionnoenviada: unicamente pruebaRAMdel
+mismoexecution, errorRealEntryNotDispatched yledgerausente permiten reintentar
+guardadofallidodelaliberaciondelclaimoriginal. Releerledger yrevalidar plan/
+fila/claim/owner/no-request/no-retry/no-consumo. Mantenerusedsignal/relojes,
+pausa/finsesion. Reinicio/timeoutambiguo/solicitudaparecida/claimdistinto NO
+autoliberan. No reenviarordenni pulsohistorico. entry_unsent_cleanup_revision1.
+TrazaRAMadicionalhandoff/claimtake sinI/Oextraenentrada/salida. Estado de
+carga ypruebas SOLOCURRENT/diario. No modificaBBV,3s/30s,contratos,STOP20/STEP.
+
+14Dic2026, agendaREAL: pistas asincronas usan conexionRO propia de hilo con
+identidadactual y transaccionnueva por lectura, sinTTL o reutilizacionderesultado.
+Mantiene fallbackautoritatitivo y presupuestos10msllamador/50msSQL. Worker
+consumehintmanual antesdeleerestado; hintsduranteciclo preservados paraotro
+chequeosinintervaloextra; nativeautoresetintacto. Marcas entry_signal_hints_revision3
+y wakeup_handoff_revision2. No geometria/contratos/frescura/plazos/STOP20/STEP
+nuevos, ni autoriza reenviar ordenincierta. Carga/pruebas soloCURRENT/diario.
+
+14Dic2026, usuario autoriza expresamente excepcion del MAXIMO de cercania5%
+para las velas oficiales09:30 y09:45 ET, en ambos lados. Desde10:00 yfuera de
+esasvelas conserva maximo5%inclusivo; minimo.75exposicion yexencionapertura
+previos intactos. Sustituye SOLOla aplicaciondelcap enprimeras2velas descrita
+el11dic abajo. Conservar abertura desdeDENTRO, ancho previo>=.75%media,
+expansion>=3%deCADA banda, relojes originales30s/frescura3s, contratos/fondos,
+SEV25,STOP20/STEP5/10+. La excepcion depende de velaoficial, no horaactual
+de lectura, ni tamano del movimiento futuro. measure revision3 publica cap
+aplicadoNone enapertura y configurado5; guardasantes/despuesOAuth siguenmedir.
+No renueva ventanas ni habilita avisos/ordenes historicos. Estado de pruebas
+y carga efectiva SOLOCURRENT/diario. La autorizacion no demuestra despliegue.
+
+14Dic2026, preparacion de calendario delcolector: cacheasincrona existente
+calienta hoy/manana fechaNY alarranque ycadasegundo del loop, sinSQL/HTTP
+inline ni esperas. No aplica resultados a estados del simbolo, borra apertura
+perdida o crea reloj desde consultas; observe conserva autoridades yguardas.
+Recibo/timing session_reference_warmup_revision1. Carga SOLOCURRENT/diario.
+
 11Dic2026 noche, usuario autoriza cercania de entrada REAL: maximo inclusivo5%
 de exposicion del precio fuera de la banda, normalizado por ancho ACTUAL entre
 bandas. Simetrico superior/inferior y tambien obligatorio en09:30/09:45;

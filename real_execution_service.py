@@ -18,6 +18,7 @@ STEP_EXIT_WATCH_REVISION = 1
 ENTRY_GUARD_SNAPSHOT_REVISION = 2
 EXIT_DISPATCH_RECOVERY_REVISION = 1
 ORDER_CONFIRMATION_FAST_REVISION = 2
+EXIT_SCHEDULING_PUBLICATION_REVISION = 1
 
 
 class RealEntryNotDispatched(RealOrderBlocked):
@@ -28,7 +29,7 @@ class RealExecutionService:
     def __init__(self, *, binding, account_number, ledger, coordinator, read_order,
                  quote_contract, entry_ready, signal_current,
                  clock=lambda: datetime.now(timezone.utc),entry_admission=None,exit_session_provider=None,entry_quote_provider=None,
-                 entry_cost=None):
+                 entry_cost=None,entry_signal_source=None,pending_entry_quote_provider=None):
         self.binding=binding;self._account_number=account_number
         self.ledger=ledger;self.coordinator=coordinator;self.read_order=read_order
         self.quote_contract=quote_contract;self.entry_ready=entry_ready
@@ -47,6 +48,8 @@ class RealExecutionService:
         self.entry_admission=entry_admission or (lambda draft:True)
         self.exit_session_provider=exit_session_provider
         self.entry_quote_provider=entry_quote_provider
+        self.entry_signal_source=entry_signal_source
+        self.pending_entry_quote_provider=pending_entry_quote_provider
         self.entry_cost=entry_cost or (lambda draft:None)
         self.exit_admission=lambda contract:True
         self.exit_admission_rows=None
@@ -252,12 +255,13 @@ class RealExecutionService:
                 import re
                 code=str(error) if re.fullmatch('[A-Z_]{1,100}',str(error)) else 'LIVE_ENTRY_NOT_DISPATCHED'
                 raise RealEntryNotDispatched(code) from None
-            self._drafts[row['id']]=current
-            self._entry_signals[row['id']]=signal_key
-            if self.entry_metrics is not None:
-                try:self.entry_metrics.bind_request(row['id'],signal_key)
-                except Exception:pass
-            self._active_entry_submissions.add(row['id'])
+            with phase(self.entry_metrics,signal_key,'entry_dispatch_handoff'):
+                self._drafts[row['id']]=current
+                self._entry_signals[row['id']]=signal_key
+                if self.entry_metrics is not None:
+                    try:self.entry_metrics.bind_request(row['id'],signal_key)
+                    except Exception:pass
+                self._active_entry_submissions.add(row['id'])
             try:
                 claim=self._entry_claims.pop(row['id'],None)
                 if claim is not None:return self.coordinator.submit(self.binding,row['id'],prepared_claim=claim)
@@ -272,11 +276,28 @@ class RealExecutionService:
         if (type(draft) is not OptionLimitRequest or draft.instruction!='BUY_TO_OPEN'
                 or draft.price_validation not in ('VERIFIED_INCREMENT','OBSERVED_SCHWAB_QUOTE')):
             raise RealOrderBlocked('LIVE_ENTRY_DRAFT_REQUIRED')
+        if not first<=source<=now:
+            raise RealOrderBlocked('LIVE_SIGNAL_NOT_CURRENT')
+        # A durable queue claim can outlive the source captured during preview.
+        # Re-read this exact still-qualified signal instead of restarting the
+        # entire preparation. Identity, first clock and session cannot change.
+        source_verified=False
+        if self.entry_signal_source is not None:
+            if now>=min(first+timedelta(seconds=30),end,aware(draft.expires_at)):
+                raise RealOrderBlocked('LIVE_SIGNAL_EXPIRED')
+            with phase(self.entry_metrics,signal_key,'entry_signal_refresh'):
+                proof=self.entry_signal_source(signal_key)
+            if (not isinstance(proof,dict) or set(proof)!={'first_signal_at','source_at','session_close'}
+                    or aware(proof['first_signal_at'])!=first or aware(proof['session_close'])!=end
+                    or aware(proof['source_at'])<source):
+                raise RealOrderBlocked('LIVE_SIGNAL_NOT_CURRENT')
+            source=aware(proof['source_at']);now=aware(self.clock());source_verified=True
         if not first<=source<=now or now-source>timedelta(seconds=3):
             raise RealOrderBlocked('LIVE_SIGNAL_NOT_CURRENT')
         deadline=min(first+timedelta(seconds=30),end,aware(draft.expires_at),now+timedelta(seconds=10))
         if now>=deadline:raise RealOrderBlocked('LIVE_SIGNAL_EXPIRED')
-        if self.entry_ready() is not True or self.signal_current(signal_key) is not True or self.entry_admission(draft) is not True:
+        if (self.entry_ready() is not True or (not source_verified and self.signal_current(signal_key) is not True)
+                or self.entry_admission(draft) is not True):
             raise RealOrderBlocked('LIVE_ENTRY_NOT_READY')
         # Exact limit was validated by the draft provider. No tick inference.
         contract=(self.entry_quote_provider or self.quote_contract)(draft.contract);contract.validate_identity()
@@ -380,7 +401,9 @@ class RealExecutionService:
         try:
             if self.entry_requote_scope(row) is not True:return False
             if self.signal_current(row['entry_signal']['key']) is not True:return False
-            contract=self.quote_contract(row['contract']);contract.validate_identity()
+            # Pending BUYs have no owned position yet. The exit-only reader
+            # intentionally cannot quote them; keep this separate from exits.
+            contract=(self.pending_entry_quote_provider or self.quote_contract)(row['contract']);contract.validate_identity()
             quote=contract.snapshot;at=aware(self.clock())
             if quote.symbol!=row['contract'] or not timedelta(0)<=at-aware(quote.quote_timestamp)<timedelta(seconds=3):return False
             if decimal(quote.ask)>decimal(row['limit']):
@@ -396,7 +419,10 @@ class RealExecutionService:
         with self._lock:
             results=[]
             with phase(self.entry_metrics,self._monitor_trace_key,'exit_journal'):
-                rows=self.ledger.requests(self.binding)
+                # Selection only: a closed historical position must not join
+                # the writer lock every 200ms. _exit reads the authoritative
+                # current parent and both transport guards still read afresh.
+                rows=self.ledger.display_requests(self.binding)
             changed=False
             for row in rows:
                 if (row['instruction']=='SELL_TO_CLOSE' and row.get('parent_id') and row['state']=='PREPARED'
@@ -449,17 +475,19 @@ class RealExecutionService:
             return next(r for r in self.ledger.requests(self.binding) if r['id']==row['id'])
 
     def _exit(self,buy,*,_allow_unsent_retry=True,_unsent_retry=None):
-        now=aware(self.clock());plan=buy['exit_plan']
+        now=aware(self.clock());parent_id=buy['id']
         with phase(self.entry_metrics,buy['id'],'exit_snapshot'):
             rows=self.ledger.requests(self.binding)
+        buy=next((r for r in rows if r['id']==parent_id),None)
+        if buy is None or buy['instruction']!='BUY_TO_OPEN' or not buy.get('exit_plan'):
+            raise RealOrderBlocked('LIVE_EXIT_PARENT_NOT_CURRENT')
+        plan=buy['exit_plan']
         if _unsent_retry is not None:
             # Recheck durable proof and parent after the previous local expiry.
             # A timeout/unknown delivery or broker rejection never takes this path.
-            buy=next((r for r in rows if r['id']==buy['id']),None)
             prior=next((r for r in rows if r['id']==_unsent_retry[0]),None)
             if buy is None or prior is None or not self._expired_unsent_exit(prior,buy):
                 raise RealOrderBlocked('LIVE_EXIT_RECOVERY_PROOF_INVALID')
-            plan=buy['exit_plan']
         children=[r for r in rows if r.get('parent_id')==buy['id']]
         bought=sum(f['quantity'] for f in buy['fills'].values())
         sold=sum(f['quantity'] for r in children for f in r['fills'].values())

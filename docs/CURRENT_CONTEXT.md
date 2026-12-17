@@ -1,95 +1,68 @@
 # Continuidad actual de JJTrade AI
 
-## Entrega de codigo del 13 de diciembre de 2026
+## Entrega vigente de codigo - 16 de diciembre de 2026
 
-El usuario solicita guardar en GitHub las mejoras acumuladas desde el checkpoint
-del 9 de diciembre. Se publican codigo, pruebas y documentacion tecnica
-seleccionados. El contexto operativo completo previo se conserva localmente en
-exports/trade_review/2026-12-13_github_checkpoint/CURRENT_CONTEXT.before_publication.md.
-Los diarios SESSION_STATE y evidencias privadas no se publican.
-Validacion de publicacion:1207pruebasOK233.485s el13dic08:47:18ET, compilacion y
-hashes de fuentes estables;52archivos seleccionados. Codigo c46eef3861a2cf8102c4dbd08c12f79910cd611f
-publicado enmain, SHA remoto comprobado igual el13dic08:57:59ET. Confirmacion
-en GITHUB_CHECKPOINT_2026-12-13.md; recibo se guarda en commit documental posterior.
+El usuario solicita guardar en GitHub los cambios acumulados desde13Dic.
+Detalle de alcance y validacion: [checkpoint16Dic](GITHUB_CHECKPOINT_2026-12-16.md).
+La publicacion esta en curso; no afirmar commit/push hasta verificar el remoto.
+Contexto operativo completo anterior conservado localmente en
+exports/trade_review/2026-12-16_github_checkpoint/CURRENT_CONTEXT.before_publication.md.
+Diario vigente local: SESSION_STATE_2026-12-16.md. Un clon no contiene esas
+evidencias privadas: no inferir autorizacion, saldo, seleccion o salud actual.
 
-## Estrategia BBV vigente y alcance autorizado
+## Contrato vigente
 
-La estrategia principal es salir DESDE DENTRO de Bollinger con volatilidad en
-velas de 15 minutos. La apertura oficial debe estar dentro de las bandas previas,
-iniciales y actuales; se conserva direccion del precio y de la media. Primero:
-ancho de las bandas de la ultima vela terminada >=0,75% de su media. Despues:
-desplazamiento hacia afuera de CADA banda >=3% del ancho anterior. No esperar
-al cierre de la vela nueva ni usar su ensanchamiento para salvar ancho previo.
+Consultar [STRATEGY_OPERATING_CONTRACT](STRATEGY_OPERATING_CONTRACT.md).
+BBV15min: apertura desde dentro de bandas previas/iniciales/actuales;
+ancho previo>=0,75%media y movimiento hacia afuera de CADA banda>=3%ancho
+previo. Direccion precio/media y relojes originales30s/frescura3s intactos.
+REAL09:30/09:45 minimoextra0 y exencionmaximoexposicion; desde10:00 minimo
+0,75% y maximo5% del ancho actual. Son medidas distintas, no pisos de ganancia.
+Consulta de reducir expansion a2% NO autoriza cambiar el3%; distancia15% no
+activada. Primer cruce con todas las condiciones; no operar solo por tocar.
 
-Compras automaticas REAL: exposicion del precio fuera de la banda <=5% inclusive
-del ancho ACTUAL entre bandas, en ambos lados, tambien en velas09:30/09:45.
-El minimo de exposicion0,75% del ancho actual desde10:00 conserva su exencion
-en las primeras dos velas oficiales. Son tres porcentajes diferentes: ancho
-previo/media, apertura de cada banda/ancho previo y distancia del precio/ancho
-actual. El maximo5 no es piso de ganancia ni exige esperar una salida de5%.
-La cercania REAL no modifica avisos base, SIM o salidas. Revalidar en cada
-lectura autoritativa y guardas actuales antes/despues de OAuth; sin nuevo I/O,
-timer, plazo o identidad. Mantener el reloj original30s y frescura original.
+STEP5 vigente: Bid estrictamente>+2,5% arma0bruto; +10 protege5, +15 protege10,
++20 protege15, +25 protege20 y sucesivos5. No vende al primer toque10; al
+retroceso al piso solicita venta. Redondeo valido, timestamps frescos, pisos
+persistidos nunca bajan y STOP20 prioritario. La VPS vigila Bid; el piso es
+un disparador, no garantia del precio de fill o resultado neto. Detalle en
+[REAL_STEP_PROFIT](REAL_STEP_PROFIT.md). Objetivos fijos mantienen su protocolo.
 
-STOP inicial20%, piso inicial5% y escalones vigentes se conservan. Los pisos
-intermedios15%/25% propuestos anteriormente siguen sin implementarse; comprobar
-contrato y codigo antes de prometerlos. Conservar ITM y solo primeros5OTM,
-siguiente vencimiento autorizado, fondos, spread, preview y politicaSEV25.
-Una primera compra confirmada excluye las otras companias; no rearmar colas
-consumidas al validar. Cierres manuales y envios inciertos conservan sus guardas.
+ITM y primeros5OTM, siguiente vencimiento autorizado, rango, saldo, spread,
+preview y SEV25 conservados. Primera compra confirmada excluye las otras;
+no rearmar una cola consumida al validar o publicar. Pausa no detiene salidas.
+Incertidumbre y cierres manuales requieren sus pruebas y conciliacion.
 
-## Precision de ejecucion
+## Continuidad de ejecucion
 
-Preparacion y claim de compra propios pueden persistirse juntos, con ticket
-efimero de un uso emitido solo tras fsync y ligado a ledger/cuenta/solicitud.
-Lo mismo para venta propia con padre, mediante un ticket distinto. No reutilizar
-tras reinicio/fallo ni reenviar un envio incierto. Las dos guardas actuales,
-propiedad, cantidad, reservas, permisos, calendario y recuperacion unica siguen.
-La recuperacion exacta cotiza el contrato autorizado sin repetir todo el catalogo,
-manteniendo inventario5OTM, preview y controles. Busquedas fallidas del mismo
-evento/cantidad tienen ritmo no bloqueante0,75s; la primera es inmediata.
-Clientes Data del mismo proceso comparten espaciado/RetryAfter. No se omiten
-rechazos del broker ni se amplian frescura o ventana de entrada.
+Tras claim, sustituir fuente vieja de preparacion solo por lectura calificada
+de MISMA identidad, primer reloj y sesion. No renovar plazos ni repetir cadena
+o preview. Guardas actuales antes/despuesOAuth siguen validando. Lector Ask de
+BUY pendiente independiente del de posiciones con fill; hilo separado y
+recuperacion unica solo tras cancelacion terminal confirmada sinfills.
+Marcas entry_source_refresh_revision1/pending_entry_quote_reader_revision1.
 
-## Investigacion independiente
+Claims conjuntos de un uso, prueba del cierre anterior causal, lectura del
+diario autoritativa y agenda por publicacion conservan sus regresiones.
+Ver [referencias](BOLLINGER_REFERENCE_INPUTS.md) y
+[entradas/salidas](REAL_EXIT_INPUTS_PRECISION.md). No omitir permisos del broker
+ni ampliar plazos para evitar un rechazo. Configuracion no demuestra carga.
 
-BBV activa y candidata ORB son estrategias distintas. El usuario aclaro que el
-estudio profundo solicitado era de BBV: scripts/study_bbv_precision.py y
-study_bbv_refinements.py son la investigacion corregida. Los estudios de ORB
-se conservan separadamente. ORB5_RVOL_NEAR_OBSERVATION_V1 solo observa y envia
-avisos EN ESTUDIO; no compra/vende ni escribe senales/cola de la operativa.
-Usa archivos locales de mercado/opciones en solo lectura y estado propio.
-Faltantes son desconocidos, no operaciones ganadoras o perdedoras.
+## Investigacion y siguiente comprobacion
 
-Los playbacks de subyacente no prueban +10% del contrato ni fills. La cercania5
-fue autorizada para REAL tras estudio exploratorio; esa muestra tambien pierde
-movimientos favorables y no demuestra mejora de rentabilidad o primera compra.
-No activar impulso25 o ambas aperturas5. Seguir evidencia prospectiva y Bid/Ask
-de contratos, distinguiendo segundos reales de una referencia OHLC de un minuto.
+Estudios offline de accion no prueban+10% de opcion ni fills. Comparacion2vs3
+historica no demostro mejora de certeza al bajar expansion. ORB es observador
+separado, solo estudio/avisos, sin operar o cambiar BBV. No activar filtros
+nuevos a partir de una muestra ya examinada.
 
-## Validacion y activacion historicas
+La entrega de entrada tiene1389pruebasOK y hashes estables; suplemento20OK.
+La carga protegida del16Dic verifico STEP5 y ambos adaptadores, conservando
+control/cola/diario y procesos de mercado. Son hechos historicos; comprobar
+procesos, heartbeat, autorizaciones y recepcion por simbolo antes de afirmar
+salud actual. Siguiente: medir deteccion, preparacion, POST/fill y salida en
+la proxima senal elegible de la seleccion del usuario, sin ordenes de prueba.
 
-La suite de carga de cercania termino con1195pruebas correctas y hashes estables.
-Carga protegida comprobada12dic08:56:12ET: revisioncalidad2/maximo5, control
-restaurado, cola/diario conservados, sin rearmar ni enviar ordenes de prueba.
-Solo REAL/UI recargados; mercado, watch y observador preservados. La separacion
-previa0,75 ya se habia cargado11dic16:28:39ET con1172pruebas. Son verificaciones
-historicas, no salud actual ni garantia de funcionamiento en otra sesion.
-
-Guardar en GitHub no reinicia servicios, reconecta cuentas, activa compras ni
-envia mensajes. Verificar procesos/heartbeat/recepcion actuales antes de afirmar
-operacion. Evidencia completa solo en exports/trade_review y diarios locales.
-Validacion de esta publicacion y confirmacion remota: GITHUB_CHECKPOINT_2026-12-13.md.
-
-## Respaldo y siguiente paso
-
-El respaldo comprimido de noviembre conserva snapshot18nov y NO incorpora las
-mejoras posteriores. Su copia al PC personal seguia pendiente; se indico usar
-unidades locales redirigidas por RDP al fallar pegar. No se creo respaldo nuevo
-ni se comprobo transferencia/integridad recibida al preparar este checkpoint.
-GitHub conserva fuentes seleccionadas, no credenciales, bases o respaldo completo.
-
-Siguiente: comprobar la siguiente sesion con seleccion habitual y medir deteccion,
-HTTP/fill y salidas reales; no usar una cola consumida para pruebas. Conservar
-privados backups/configuracion/DPAPI/datos y consultar diarios locales antes de
-inferir estados de cuenta o instalacion desde un clon publicado.
+GitHub conserva fuentes seleccionadas, no datos privados ni un backup completo
+de la VPS. Respaldo de noviembre no incorpora cambios posteriores. Conservar
+herramientas privadas y datos exclusivos al conciliar PC/VPS/baseGit segun
+las instrucciones de AGENTS.md y documentos locales de migracion.

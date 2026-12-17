@@ -19,6 +19,7 @@ from real_entry_latency import phase
 
 PURPOSE='REAL_ORDER_JOURNAL_V1'
 JOURNAL_CHANGE_ONLY_REVISION=1
+JOURNAL_REQUEST_PROJECTION_REVISION=1
 TERMINAL={'FILLED','CANCELED','REJECTED','EXPIRED'}
 UNCERTAIN={'SUBMITTING','UNCERTAIN','CANCEL_SUBMITTING','CANCEL_UNCERTAIN','RECONCILIATION_REQUIRED'}
 
@@ -30,6 +31,9 @@ class RealOrderStore(EncryptedSchwabStore):
     reuse_identical_publication=True
     def __init__(self):
         self.path=Path(__file__).resolve().parent/'exports/private_runtime/real_orders.dpapi'
+
+    def load_owned_requests(self,binding):
+        return self._current_owned_request_rows(binding,PURPOSE)
 
 
 def _key(value):
@@ -65,6 +69,16 @@ class RealOrderLedger:
 
     def requests(self,binding):
         _key(binding)
+        store=self.store_factory()
+        # Both transport guards keep the same journal lock and read the full
+        # current ciphertext. Skip copying archival events before copying rows.
+        if isinstance(store,RealOrderStore):
+            with store.locked():
+                if not store.path.exists():return []
+                try:return store.load_owned_requests(binding)
+                except ValueError as error:
+                    if str(error)=='ORDER_JOURNAL_INVALID':raise RealOrderBlocked(str(error)) from None
+                    raise
         with self._document() as doc:
             return deepcopy([r for r in doc['requests'].values() if r['account']==binding])
 
@@ -282,9 +296,10 @@ class RealOrderLedger:
             changed=state!=row.get('step_profit')
             if changed:
                 prior=(row.get('step_profit') or {}).get('floor_pct',0)
+                prior_bid=(row.get('step_profit') or {}).get('floor_bid')
                 row['step_profit']=state
                 if reason:row['exit_trigger']=reason
-                if reason or state['floor_pct']!=prior:
+                if reason or state['floor_pct']!=prior or state['floor_bid']!=prior_bid:
                     doc['events'].append(dict(request=identity,step_floor_pct=state['floor_pct'],
                         exit_trigger=reason,at=aware(self.clock()).isoformat()))
             return deepcopy(row)
@@ -613,7 +628,8 @@ class RealOrderCoordinator:
             from real_entry_claim import PreparedEntryClaim
             from real_exit_claim import PreparedExitClaim
             if type(prepared_claim) not in (PreparedEntryClaim,PreparedExitClaim):raise RealOrderBlocked('LIVE_ENTRY_CLAIM_INVALID')
-            row=prepared_claim.take(self.ledger,binding,identity)
+            with phase(self.entry_metrics,identity,'prepared_claim_take'):
+                row=prepared_claim.take(self.ledger,binding,identity)
         # Identity is available before the durable row, then the original
         # intent joins grant/claim/transport timings in the private status.
         try:

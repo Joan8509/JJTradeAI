@@ -9,6 +9,36 @@ from tests import test_real_execution_service as cycle
 
 
 class RuntimeTests(TestCase):
+    def test_pending_price_hint_is_consumed_by_current_check_not_an_extra_io_turn(self):
+        worker=RealExecutionWorker(Mock(),Mock(binding='a'*64),Mock(),separate_observation=True)
+        worker._exit_wake.set()
+        observations=[]
+        def monitor():
+            observations.append(worker._exit_wake.is_set())
+            # A quote arriving while this check runs must still wake the next.
+            worker._exit_wake.set()
+            return []
+        worker.execution.monitor_positions.side_effect=monitor
+        def wait(timeout):
+            self.assertTrue(worker._exit_wake.is_set())
+            worker._stop.set()
+        worker._exit_wake.wait=wait
+        worker._loop('exits',.2)
+        self.assertEqual(observations,[False])
+
+    def test_entry_native_wakeup_is_consumed_by_wait_not_reset_by_worker(self):
+        class NativeWake:
+            native=True
+            def __init__(self):self.pending=False;self.resets=0
+            def clear(self):pass # native auto-reset contract
+            def set(self):self.pending=True
+            def wait(self,timeout):
+                self.assert_pending=self.pending;self.pending=False;worker._stop.set()
+        wake=NativeWake();queue=Mock();worker=RealExecutionWorker(queue,Mock(binding='a'*64),Mock(),signal_wakeup=wake)
+        queue.step.side_effect=lambda *a,**k:wake.set()
+        worker._loop('entries',.2)
+        self.assertTrue(wake.assert_pending)
+
     def test_live_worker_passes_signal_hint_reader_without_blocking_exit_loop(self):
         entered=Event();exited=Event()
         hints=lambda symbols:frozenset(symbols)

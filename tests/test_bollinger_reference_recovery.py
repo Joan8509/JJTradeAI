@@ -23,7 +23,7 @@ class ReferenceRecoveryTests(unittest.TestCase):
         minute=CANDLE-timedelta(minutes=1)
         frame=self.store.load_frame(symbol='AAPL',provider='ALPACA',feed='iex',start=minute,end=minute)
         self.remove(minute,CANDLE)
-        self.assertEqual(missing_reference_windows(self.db,'AAPL','iex',CANDLE),[(minute,CANDLE)])
+        self.assertEqual(missing_reference_windows(self.db,'AAPL','iex',CANDLE),[(CANDLE-timedelta(minutes=15),CANDLE)])
         provider=Mock();provider.fetch_minute_bars.return_value=frame
         repair=ReferenceRecovery(self.config,self.store,['AAPL'],provider=provider)
         result=repair.sweep(CANDLE)
@@ -51,7 +51,7 @@ class ReferenceRecoveryTests(unittest.TestCase):
         opening=CANDLE.replace(hour=13,minute=30)
         final=CANDLE.replace(day=12,hour=19,minute=59)
         self.remove(final,final+timedelta(minutes=1))
-        self.assertEqual(missing_reference_windows(self.db,'AAPL','iex',opening-timedelta(minutes=1)),[(final,final+timedelta(minutes=1))])
+        self.assertEqual(missing_reference_windows(self.db,'AAPL','iex',opening-timedelta(minutes=1)),[(final-timedelta(minutes=14),final+timedelta(minutes=1))])
 
     def test_provider_cannot_overwrite_existing_bars_or_insert_future_rows(self):
         minute=CANDLE-timedelta(minutes=1)

@@ -186,6 +186,56 @@ class ReferenceInputTests(TestCase):
         self.now+=timedelta(seconds=1);snapshot,reason=g.observe(trade(104.,self.now,2),self.now)
         self.assertIsNone(snapshot['opening']);self.assertIsNone(snapshot['signal'])
 
+    def test_previous_day_warmup_prepares_next_day_before_its_first_price(self):
+        pool=self.pool();g=TickGeometry(self.path,'iex',now=lambda:self.now);g.reference_inputs=pool
+        # Exact-day calendar has not been requested by any trade. Warm while
+        # connected the previous day, then consume the real first price.
+        self.assertFalse(g.warm_session_references(CANDLE-timedelta(days=1)))
+        ready(pool,'session',(CANDLE.date(),))
+        g.status('CONECTADO',CANDLE-timedelta(days=1))
+        g.observe(trade(100.,self.now,1),self.now)
+        self.assertNotIn(('AAPL',CANDLE),g.missed_openings)
+        self.assertEqual(g.states['AAPL']['opening'],100.)
+        ready(pool,'history',('AAPL',CANDLE,g.session),revision=(g.reference_epoch,0))
+        ready(pool,'clocks',('AAPL',CANDLE),revision=g.reference_epoch)
+        self.now+=timedelta(seconds=1)
+        snapshot,reason=g.observe(trade(104.,self.now,2),self.now)
+        self.assertEqual(reason,'EXIT');self.assertEqual(snapshot['opening'],100.)
+        self.assertEqual(snapshot['signal']['first_strategy_at'],self.now.isoformat())
+
+    def test_calendar_warmup_never_applies_session_or_erases_lost_opening(self):
+        pool=self.pool();g=self.geometry(pool)
+        g.session=None;g.missed_openings.add(('AAPL',CANDLE))
+        self.assertTrue(g.warm_session_references(self.now))
+        self.assertIsNone(g.session)
+        self.assertIn(('AAPL',CANDLE),g.missed_openings)
+        self.now+=timedelta(seconds=1)
+        snapshot,reason=g.observe(trade(104.,self.now,2),self.now)
+        self.assertIsNone(snapshot['opening']);self.assertIsNone(snapshot['signal'])
+
+    def test_calendar_warmup_uses_new_york_day_across_dst_and_midnight(self):
+        from unittest.mock import Mock
+        from datetime import datetime,timezone,date
+        g=TickGeometry(self.path,'iex',now=lambda:self.now)
+        pool=Mock();pool.poll.return_value=(False,None);g.reference_inputs=pool
+        g.warm_session_references(datetime(2026,11,2,3,30,tzinfo=timezone.utc))
+        self.assertEqual([c.args for c in pool.poll.call_args_list],
+                         [('session',(date(2026,11,1),)),('session',(date(2026,11,2),))])
+
+    def test_calendar_warmup_never_waits_for_busy_pool_or_reads_sql_inline(self):
+        pool=self.pool();g=self.geometry(pool)
+        with pool._lock,patch('sqlite3.connect',side_effect=AssertionError('INLINE_SQL')):
+            self.assertFalse(g.warm_session_references(self.now))
+
+    def test_worker_keeps_warming_session_without_receiving_any_trade(self):
+        worker=RealtimeBollingerWorker(self.path,'iex',['AAPL'],async_references=True)
+        try:
+            entered=Event()
+            with patch.object(worker.geometry,'warm_session_references',side_effect=lambda now:entered.set()):
+                self.assertTrue(entered.wait(2),'next-day preparation waited for a price')
+            self.assertFalse(worker.failed.is_set())
+        finally:worker.close()
+
     def test_outside_opening_remains_excluded_after_async_history_arrives(self):
         pool=self.pool();g=self.geometry(pool)
         g.observe(trade(104.,self.now,1),self.now)

@@ -21,16 +21,16 @@ class PolicyTests(TestCase):
             state,reason=advance(state,cost=cost,bid=bid,
                 quote_at=(journal.NOW+timedelta(seconds=i)).isoformat(),increment=tick)
         return state,reason
-    def test_fallback_at_rounded_ten(self):
-        s,r=self.seq(['.51'],cost='.46');self.assertEqual(r,'STEP');self.assertEqual(s['trigger_detail'],'FALLBACK10')
+    def test_rounded_ten_arms_five_without_immediate_sale(self):
+        s,r=self.seq(['.51'],cost='.46');self.assertIsNone(r);self.assertEqual(s['floor_pct'],5);self.assertEqual(D(s['floor_bid']),D('.49'))
     def test_ratcheting_ten_twenty_thirty_then_retrace(self):
         s,r=self.seq(['1.15','1.25','1.35','1.30']);self.assertEqual(s['floor_pct'],30);self.assertEqual(r,'STEP')
     def test_touch_twenty_does_not_imply_a_previous_higher_bid(self):
-        s,r=self.seq(['1.15','1.20']);self.assertEqual(s['floor_pct'],10);self.assertIsNone(r)
+        s,r=self.seq(['1.15','1.20']);self.assertEqual(s['floor_pct'],15);self.assertIsNone(r)
     def test_one_quote_can_jump_many_levels_without_looping(self):
         s,r=self.seq(['1000000']);self.assertGreater(s['floor_pct'],1000);self.assertIsNone(r)
     def test_no_invented_increment_when_metadata_absent(self):
-        s,r=self.seq(['.51','.50'],cost='.46',tick=None);self.assertEqual(r,'STEP');self.assertEqual(D(s['floor_bid']),D('.506'))
+        s,r=self.seq(['.51','.48'],cost='.46',tick=None);self.assertEqual(r,'STEP');self.assertEqual(D(s['floor_bid']),D('.483'))
     def test_duplicate_and_old_sources_do_not_rewrite_state(self):
         s,r=self.seq(['1.25']);t,reason=advance(s,cost='1',bid='1.10',quote_at=journal.NOW.isoformat(),increment='.01')
         self.assertEqual(t,s);self.assertIsNone(reason)
@@ -59,8 +59,8 @@ class ExecutionTests(TestCase):
     def test_no_native_fixed_limit_for_step(self):
         preview=Mock();BrokerProfitTargets(self.f.service,preview).step();preview.preview.assert_not_called()
         self.assertEqual(self.quote('1.25'),[]);self.f.gateway.submit.assert_not_called()
-    def test_fallback_sends_one_bid_limit_and_not_fixed_target(self):
-        sale=self.quote('1.10')[-1];self.assertEqual(D(sale['limit']),D('1.10'))
+    def test_five_floor_sends_one_bid_limit_and_not_fixed_target(self):
+        self.quote('1.10');sale=self.quote('1.05')[-1];self.assertEqual(D(sale['limit']),D('1.05'))
         self.assertEqual(self.rows()[0]['exit_trigger'],'STEP');self.assertEqual(len(self.rows()),2)
         self.f.gateway.submit.assert_called_once()
     def test_retrace_at_thirty_sends_bid_not_ten(self):
@@ -71,7 +71,7 @@ class ExecutionTests(TestCase):
         self.f.service.ledger=RealOrderLedger(lambda:self.f.vault,lambda:self.f.now)
         sale=self.quote('1.30')[-1];self.assertEqual(D(sale['limit']),D('1.30'));self.f.gateway.submit.assert_called_once()
     def test_uncertain_close_never_reposts(self):
-        self.f.gateway.submit.side_effect=TimeoutError();self.quote('1.10');self.quote('1.15')
+        self.f.gateway.submit.side_effect=TimeoutError();self.quote('1.10');self.quote('1.05');self.quote('1.15')
         self.assertEqual(self.rows()[-1]['state'],'UNCERTAIN');self.f.gateway.submit.assert_called_once()
     def test_uncertain_step_exit_keeps_review_visible_and_notifies_once(self):
         store=journal.Vault();sender=Mock(return_value={'message_id':123})
@@ -80,9 +80,9 @@ class ExecutionTests(TestCase):
         notices.exit_status_provider=lambda:self.f.service.exit_observations
         notices.initialize();notices.step();sender.reset_mock()
         self.f.gateway.submit.side_effect=TimeoutError()
-        self.quote('1.10')
+        self.quote('1.10');self.quote('1.05')
         for _ in range(3):
-            result=self.quote('1.09')
+            result=self.quote('1.04')
             self.assertEqual(result[-1]['code'],'LIVE_STEP_EXIT_CONFIRMATION_PENDING')
             notices.step()
         sender.assert_called_once();self.f.gateway.submit.assert_called_once()
@@ -99,24 +99,24 @@ class ExecutionTests(TestCase):
         self.assertEqual(self.rows()[0]['exit_trigger'],'STOP');self.assertEqual(D(sale['limit']),D('.79'))
         self.f.gateway.submit.assert_called_once()
     def test_partial_step_reprice_sells_only_confirmed_remaining_quantity(self):
-        sale=self.quote('1.10')[-1];self.confirm(sale,1,'WORKING')
-        self.quote('1.09');self.f.gateway.cancel.assert_called_once();self.f.gateway.submit.assert_called_once()
-        self.confirm(sale,1,'CANCELED');remaining=self.quote('1.08')[-1]
-        self.assertEqual(remaining['quantity'],1);self.assertEqual(D(remaining['limit']),D('1.08'))
+        self.quote('1.10');sale=self.quote('1.05')[-1];self.confirm(sale,1,'WORKING')
+        self.quote('1.04');self.f.gateway.cancel.assert_called_once();self.f.gateway.submit.assert_called_once()
+        self.confirm(sale,1,'CANCELED');remaining=self.quote('1.03')[-1]
+        self.assertEqual(remaining['quantity'],1);self.assertEqual(D(remaining['limit']),D('1.03'))
     def test_partial_close_does_not_duplicate_and_stop_sells_only_remainder(self):
-        sale=self.quote('1.10')[-1];self.confirm(sale,1,'WORKING');self.quote('.80')
+        self.quote('1.10');sale=self.quote('1.05')[-1];self.confirm(sale,1,'WORKING');self.quote('.80')
         self.f.gateway.cancel.assert_called_once();self.f.gateway.submit.assert_called_once()
         self.confirm(sale,1,'CANCELED');stop=self.quote('.79')[-1]
         self.assertEqual(stop['quantity'],1);self.assertEqual(D(stop['limit']),D('.79'))
         self.assertEqual(self.rows()[0]['exit_trigger'],'STOP')
     def test_cancel_fill_race_never_sells_twice(self):
-        sale=self.quote('1.10')[-1];self.confirm(sale,0,'WORKING');self.quote('.80');self.confirm(sale,2,'FILLED')
+        self.quote('1.10');sale=self.quote('1.05')[-1];self.confirm(sale,0,'WORKING');self.quote('.80');self.confirm(sale,2,'FILLED')
         self.quote('.79');self.f.gateway.submit.assert_called_once()
     def test_step_sale_follows_falling_bid_only_after_cancel_confirmation(self):
-        sale=self.quote('1.10')[-1];self.confirm(sale,0,'WORKING')
-        self.quote('1.09');self.f.gateway.cancel.assert_called_once();self.f.gateway.submit.assert_called_once()
-        self.confirm(sale,0,'CANCELED');replacement=self.quote('1.08')[-1]
-        self.assertEqual(D(replacement['limit']),D('1.08'));self.assertEqual(replacement['quantity'],2)
+        self.quote('1.10');sale=self.quote('1.05')[-1];self.confirm(sale,0,'WORKING')
+        self.quote('1.04');self.f.gateway.cancel.assert_called_once();self.f.gateway.submit.assert_called_once()
+        self.confirm(sale,0,'CANCELED');replacement=self.quote('1.03')[-1]
+        self.assertEqual(D(replacement['limit']),D('1.03'));self.assertEqual(replacement['quantity'],2)
     def test_manual_close_is_available_without_reaching_first_step(self):
         sale=self.f.service.close_manually(self.buy['id']);self.assertEqual(sale['instruction'],'SELL_TO_CLOSE')
         self.assertEqual(self.rows()[0]['exit_trigger'],'MANUAL')
@@ -131,7 +131,7 @@ class ExecutionTests(TestCase):
     def test_unknown_increment_uses_observed_bid_limit(self):
         original=self.f.service.quote_contract
         self.f.service.quote_contract=lambda s:replace(original(s),price_increment=None)
-        self.quote('1.15');sale=self.quote('1.10')[-1]
+        self.quote('1.15');sale=self.quote('1.05')[-1]
         self.assertEqual(sale['price_validation'],'OBSERVED_SCHWAB_QUOTE')
     def test_stop_is_preserved_before_profit_activation(self):
         sale=self.quote('.80')[-1];self.assertEqual(self.rows()[0]['exit_trigger'],'STOP');self.assertEqual(D(sale['limit']),D('.8'))
@@ -146,4 +146,10 @@ class ActivationTests(TestCase):
         runtime.status.return_value['worker']['step_profit_revision']=1
         self.assertFalse(runtime._rows_ready([{'target':'STEP10'}]))
         runtime.status.return_value['worker']['step_profit_revision']=2
+        self.assertFalse(runtime._rows_ready([{'target':'STEP10'}]))
+        runtime.status.return_value['worker']['step_profit_revision']=3
+        self.assertFalse(runtime._rows_ready([{'target':'STEP10'}]))
+        runtime.status.return_value['worker']['step_profit_revision']=4
+        self.assertFalse(runtime._rows_ready([{'target':'STEP10'}]))
+        runtime.status.return_value['worker']['step_profit_revision']=5
         self.assertTrue(runtime._rows_ready([{'target':'STEP10'}]))

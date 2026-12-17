@@ -46,6 +46,7 @@ class _NextExpirationAvailable(ValueError):
 
 
 class RealOpportunities:
+    entry_source_refresh_revision=1
     selected_revalidation_revision=1
     itm_preference_revision=1
     diagnostic_nonblocking_revision=1
@@ -398,13 +399,24 @@ class RealOpportunities:
         return dict(signal_key=key,draft=draft,first_signal_at=first,
             source_at=aware(datetime.fromisoformat(latest['source_timestamp'])),session_close=end,target=row['target'])
 
+    def current_entry_source(self,key):
+        """Fresh qualified source for the SAME identity and original clock.
+
+        Reuses the authoritative signal read already needed before dispatch;
+        no market HTTP, preview, new signal identity or renewed deadline.
+        """
+        symbol=self._signals.get(key)
+        if symbol is None:return None
+        state,tick,_=self._entry_signal(symbol)
+        first=aware(datetime.fromisoformat(state['detector_first_at']))
+        if signal_identity(tick,first)!=key:return None
+        return dict(first_signal_at=first,source_at=aware(datetime.fromisoformat(tick['source_timestamp'])),
+            session_close=aware(datetime.fromisoformat(state['session'][1])))
+
     def signal_current(self,key):
         self._signal_diagnostic.value=(key,'LIVE_ENTRY_SIGNAL_NOT_CURRENT')
-        symbol=self._signals.get(key)
-        if symbol is None:return False
         try:
-            state,tick,_=self._entry_signal(symbol)
-            return signal_identity(tick,datetime.fromisoformat(state['detector_first_at']))==key
+            return self.current_entry_source(key) is not None
         except Exception as error:
             code=getattr(error,'code',None) or str(error)
             if code in ENTRY_ERROR_CODES:self._signal_diagnostic.value=(key,code)

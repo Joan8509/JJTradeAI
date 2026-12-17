@@ -21,7 +21,11 @@ class Vault:
     @contextmanager
     def locked(self):
         with self.mutex:yield
-    def load(self):return deepcopy(self.data)
+    def load(self):
+        # Match the file-backed vault: a missing publication raises rather
+        # than returning JSON null. Locked callers already test exists().
+        if self.data is None:raise FileNotFoundError('SYNTHETIC_VAULT_MISSING')
+        return deepcopy(self.data)
     def save(self,value):self.data=deepcopy(value)
 
 

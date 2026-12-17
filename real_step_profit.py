@@ -5,8 +5,9 @@ from decimal import Decimal,ROUND_CEILING,ROUND_FLOOR
 
 TARGET='STEP10'
 LABEL='Ganancia escalonada'
-REVISION=2
+REVISION=5
 EARLY_FLOOR_PCT=5
+BREAKEVEN_ACTIVATION_PCT=Decimal('2.5')
 
 def advance(previous,*,cost,bid,quote_at,increment=None):
     cost=Decimal(str(cost));bid=Decimal(str(bid))
@@ -30,26 +31,25 @@ def advance(previous,*,cost,bid,quote_at,increment=None):
         return (price/tick).to_integral_value(rounding=ROUND_CEILING)*tick if tick is not None else price
     state['last_quote_at']=quote_at
     state['peak_bid']=str(max(Decimal(state['peak_bid']),bid))
-    floor=int(state['floor_pct']);newly_armed=False;trigger=False
-    if floor<10 and bid>=level(10):
-        # No future quote is used to decide whether the first goal continues.
-        no_extension=bid<level(10)+tick if tick is not None else bid==level(10)
-        if no_extension:
-            trigger=True;state['trigger_detail']='FALLBACK10'
-        else:floor=10;newly_armed=True
-    elif not floor and (bid>=level(EARLY_FLOOR_PCT)+tick if tick is not None else bid>level(EARLY_FLOOR_PCT)):
-        # A first touch is not a retracement. Arm only with a real price step
-        # beyond the rounded floor; no invented tick when metadata is absent.
-        floor=EARLY_FLOOR_PCT;newly_armed=True
-    if floor:
+    floor=int(state['floor_pct']);was_armed=state.get('floor_bid') is not None;trigger=False
+    armed=was_armed
+    # Zero is a real protected floor; None alone means protection is unarmed.
+    if not armed and bid>cost*(1+BREAKEVEN_ACTIVATION_PCT/100):armed=True
+    if bid>=level(10):
+        armed=True;floor=max(floor,EARLY_FLOOR_PCT)
+    if armed:
         # Constant work even when one quote jumps across many levels.
-        if tick is not None:
-            below_bid=((bid/tick).to_integral_value(rounding=ROUND_CEILING)-1)*tick
-            reached=int(((below_bid/cost-1)*10).to_integral_value(rounding=ROUND_FLOOR))*10
-        else:reached=(int(((bid/cost-1)*10).to_integral_value(rounding=ROUND_CEILING))-1)*10
-        floor=max(floor,reached)
+        reached=int(((bid-cost)*20/cost).to_integral_value(rounding=ROUND_FLOOR))*5
+        # Qualify the reached percentage on the frozen executable grid.
+        # +10 -> +5, +15 -> +10, +20 -> +15, ...; never retro-arm
+        # from an old peak and never lower an already persisted floor.
+        if bid<level(reached):reached-=5
+        if reached>=10:floor=max(floor,reached-5)
         floor_price=max(level(floor),Decimal(state['floor_bid']) if state['floor_bid'] else Decimal(0))
         state['floor_pct']=floor;state['floor_bid']=str(floor_price)
-        if not newly_armed and bid<=floor_price:trigger=True;state['trigger_detail']='RETRACE'
+        # Coarse grids can put a newly raised floor at the observed peak.
+        # Repeated peak quotes are not a retracement, even after persistence.
+        if was_armed and bid<Decimal(state['peak_bid']) and bid<=floor_price:
+            trigger=True;state['trigger_detail']='RETRACE'
     if trigger:state['triggered']=True
     return state,'STEP' if trigger else None

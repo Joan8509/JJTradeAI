@@ -1,5 +1,15 @@
 # Playback de anchura y apertura de Bollinger
 
+## Excepcion de apertura autorizada - 14 diciembre
+
+Usuario confirma quitar el maximo5% de exposicion SOLOen las velas oficiales
+09:30/09:45 ET. Desde10:00 se conserva. Esta decision sustituye la aplicacion
+de cap a esasdosvelas descrita debajo; no cambia ancho previo.75, apertura3
+de cadabanda, desdeDENTRO ni relojes/fondos/contratos/salidas. Revision3 de
+real_entry_quality. Pruebas y carga efectiva figuran soloencontexto/diario.
+La muestra investigada no demuestra rentabilidad de contratos ni garantiza
+que una senal admitida tenga contrato valido o fill. No emitir ordenhistorica.
+
 ## Autorizacion posterior de cercania REAL
 
 Tras el estudio de hipotesis, usuario solicita "aplica la mejora". Se autoriza

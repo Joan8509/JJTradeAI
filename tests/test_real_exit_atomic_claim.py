@@ -108,7 +108,7 @@ class ExitClaimTests(TestCase):
         self.f.vault.data['requests'][self.buy['id']]['exit_plan']['target']='STEP10'
         self.f.bid='1.04';self.f.ask='1.06';self.f.service.monitor_positions()
         self.f.gateway.submit.assert_not_called()
-        self.f.now+=timedelta(seconds=1);self.f.bid='1.06';self.f.ask='1.08'
+        self.f.now+=timedelta(seconds=1);self.f.bid='1.10';self.f.ask='1.12'
         self.f.service.monitor_positions();self.f.gateway.submit.assert_not_called()
         self.f.now+=timedelta(seconds=1);self.f.bid='1.05';self.f.ask='1.07'
         result=self.f.service.monitor_positions()[-1]

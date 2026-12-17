@@ -133,7 +133,7 @@ class ExtendedGeometryTests(unittest.TestCase):
         with closing(sqlite3.connect(self.db)) as db, db:
             db.execute('DELETE FROM minute_bars WHERE timestamp=?', (minute.isoformat(),))
         self.assertEqual(self.observe(100., 1, 1)[1], 'WAITING_FOR_OPEN_OR_HISTORY')
-        self.assertEqual(missing_reference_windows(self.db, 'AAPL', 'iex', OPEN, reference_scope=EXTENDED), [(minute, OPEN)])
+        self.assertEqual(missing_reference_windows(self.db, 'AAPL', 'iex', OPEN, reference_scope=EXTENDED), [(OPEN-timedelta(minutes=15), OPEN)])
 
     def test_minute_fallback_and_preview_use_same_extended_closes(self):
         bar = MarketBar('AAPL', OPEN, 100, 104, 100, 104, 100)

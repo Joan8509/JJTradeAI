@@ -12,8 +12,9 @@ from zoneinfo import ZoneInfo
 import sqlite3,time
 from market_calendar import MarketSession
 from bollinger_reference_scope import REGULAR,required_periods
+from bollinger_period_close import confirmed_period_close
 
-REVISION=2
+REVISION=3
 UTC=timezone.utc
 NY=ZoneInfo('America/New_York')
 
@@ -77,7 +78,8 @@ class ReferenceReader:
             row=db.execute('SELECT timestamp,close FROM minute_bars WHERE provider=? AND feed=? AND symbol=? AND timestamp>=? AND timestamp<=? ORDER BY timestamp DESC LIMIT 1',
                 ('ALPACA',self.feed,symbol,start.isoformat(),last.isoformat())).fetchone()
             if row is None:return None
-            if start==previous and datetime.fromisoformat(row[0])!=last:return None
+            if (start==previous and datetime.fromisoformat(row[0])!=last
+                and not confirmed_period_close(db,self.feed,symbol,start,end,row)):return None
             closes.append(float(row[1]))
         return tuple(closes),tuple(required)
 

@@ -94,6 +94,16 @@ class RealEncryptedStore(EncryptedSchwabStore):
 
     def load(self):
         if not self.reuse_identical_publication:return super().load()
+        return deepcopy(self._current_decoded_publication())
+
+    def _current_decoded_publication(self):
+        """Internal read-only document; never expose it to a caller or writer.
+
+        Fresh owner and complete ciphertext on EVERY invocation. Cached decoded
+        objects are immutable here: all public results are copied. This allows
+        a narrow journal projection without copying archival events.
+        """
+        if not self.reuse_identical_publication:raise ValueError('PUBLICATION_REUSE_NOT_ENABLED')
         sid=self._owner()  # Validate the CURRENT process identity on every read.
         ciphertext=self.path.read_bytes()  # A fresh complete atomic publication.
         key=os.path.normcase(os.path.abspath(self.path))
@@ -102,7 +112,7 @@ class RealEncryptedStore(EncryptedSchwabStore):
                 prior=_decoded_publications.get(key)
                 if prior is not None and prior[0]==sid and prior[1]==ciphertext:
                     _decoded_publications.move_to_end(key)
-                    return deepcopy(prior[2])
+                    return prior[2]
             finally:_decoded_lock.release()
         from telegram_alerts import _protect
         document=json.loads(_protect(ciphertext,decrypt=True).decode())
@@ -110,11 +120,24 @@ class RealEncryptedStore(EncryptedSchwabStore):
             raise SchwabError('VAULT_IDENTITY_MISMATCH')
         if _decoded_lock.acquire(blocking=False):
             try:
-                _decoded_publications[key]=(sid,ciphertext,deepcopy(document))
+                _decoded_publications[key]=(sid,ciphertext,document)
                 _decoded_publications.move_to_end(key)
                 while len(_decoded_publications)>8:_decoded_publications.popitem(last=False)
             finally:_decoded_lock.release()
         return document
+
+    def _current_owned_request_rows(self,binding,purpose):
+        """Journal-only projection. Its caller retains the normal writer lock.
+
+        Validate the full shape, then copy EVERY owned request (holds, reserves
+        and unknown submissions included). Omit only archival events and other
+        accounts; no state or permission is reused by time.
+        """
+        document=self._current_decoded_publication()
+        if (document.get('purpose')!=purpose or not isinstance(document.get('requests'),dict)
+                or not isinstance(document.get('events'),list)):
+            raise ValueError('ORDER_JOURNAL_INVALID')
+        return deepcopy([row for row in document['requests'].values() if row['account']==binding])
 
     def _replace_file(self,temporary):
         # Windows readers/antivirus can briefly deny replacement of a closed

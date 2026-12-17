@@ -17,7 +17,10 @@ from tests.test_schwab_order_gateway import Response,ACCOUNT
 class ExitFixture:
     def setUp(self):
         self.f=cycle.RealExecutionCycleTests();self.f.setUp()
-        self.buy=self.f.own(target='STEP10');self.f.bid='1.10';self.f.ask='1.12'
+        self.buy=self.f.own(target='STEP10')
+        self.f.now+=timedelta(seconds=1)
+        self.f.ledger.observe_step_profit(journal.BINDING,self.buy['id'],bid='1.25',quote_at=self.f.now.isoformat(),increment='.01')
+        self.f.bid='1.10';self.f.ask='1.12'
         self.f.now+=timedelta(seconds=1)
         self.f.gateway.submit.reset_mock()
 
