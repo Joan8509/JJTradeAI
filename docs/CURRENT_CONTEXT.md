@@ -4,7 +4,8 @@
 
 El usuario solicita guardar en GitHub los cambios acumulados desde13Dic.
 Detalle de alcance y validacion: [checkpoint16Dic](GITHUB_CHECKPOINT_2026-12-16.md).
-La publicacion esta en curso; no afirmar commit/push hasta verificar el remoto.
+Codigo `a7085a4c3125389827a2ff395aabe54dc00f9953` publicado enmain; SHA remoto comprobado igual el 2026-12-16T21:04:19.406404-05:00.
+Confirmacion conservada en el checkpoint y un commit documental posterior.
 Contexto operativo completo anterior conservado localmente en
 exports/trade_review/2026-12-16_github_checkpoint/CURRENT_CONTEXT.before_publication.md.
 Diario vigente local: SESSION_STATE_2026-12-16.md. Un clon no contiene esas

@@ -2,7 +2,9 @@
 
 Publicacion solicitada por el usuario. Fuentes y pruebas seleccionadas desde
 el checkpoint del13Dic; evidencias operativas completas permanecen locales.
-SHA y confirmacion remota se registraran despues de comprobar el push.
+Codigo publicado: `a7085a4c3125389827a2ff395aabe54dc00f9953` (56 archivos).
+SHA remoto confirmado igual por consulta directa el 2026-12-16T21:04:19.406404-05:00.
+Esta confirmacion queda en un commit documental posterior al de codigo.
 
 ## Cambios incluidos
 
